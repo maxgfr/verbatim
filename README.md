@@ -43,6 +43,14 @@ verbatim segments talk.mp4 --lang fr --grep pricing      # numbered, timed segme
 verbatim cut talk.mp4 --delete 15:39-15:43 --delete-last 5:42 -o short.mp4 --dry-run
 verbatim cut talk.mp4 --segments 41-47 --fillers --silences 1.5 --lang fr -o clean.mp4 --subtitles
 verbatim plan talk.mp4 --fillers -o cuts.json && verbatim cut talk.mp4 --cuts cuts.json -o clean.mp4 --json
+
+verbatim concat "Day A" "Day B" -o all.mp4 --chapters chapters.txt --subtitles --lang fr   # folders or files, a chapter each
+verbatim chapters all.mp4 --check                        # 0:00 Title lines, and YouTube's rules
+verbatim split all.mp4 --by-chapters --fast -o parts/    # or --at 1:30,4:00
+verbatim frame all.mp4 --by-chapters -o thumbs/ --width 1280   # or --at 1:30 -o cover.jpg
+verbatim loudness talk.mp4 -o louder.mp4                 # measure; with -o, bring to -14 LUFS (--target)
+verbatim transcribe "Day A" --lang fr -f srt -o subs/    # every file of a folder
+verbatim completions zsh                                 # bash, fish, powershell, elvish too
 ```
 
 The CLI takes options, never sentences: ranges, first/last durations, transcript segments, phrases,

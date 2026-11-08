@@ -411,3 +411,367 @@ fn clear_errors() {
         "{status}"
     );
 }
+
+#[test]
+fn concat_joins_files_with_a_chapter_for_each() {
+    if !has_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let source = fixture("talk.mp4");
+    let out = dir.path().join("joined.mp4");
+    let list = dir.path().join("chapters.txt");
+    let run = bin()
+        .args(["concat", "-q"])
+        .arg(&source)
+        .arg(&source)
+        .arg("-o")
+        .arg(&out)
+        .args(["--title", "Un = premier", "--title", "Deux"])
+        .arg("--chapters")
+        .arg(&list)
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert!((duration(&out) - 2.0 * duration(&source)).abs() < 0.2);
+    let lines = std::fs::read_to_string(&list).unwrap();
+    assert!(lines.starts_with("0:00 Un = premier\n"), "{lines}");
+    assert_eq!(lines.lines().count(), 2);
+    let probe = Command::new("ffprobe")
+        .args(["-v", "error", "-show_chapters", "-of", "json"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&probe.stdout);
+    assert!(text.contains("Un = premier"), "{text}");
+    assert!(text.contains("Deux"), "{text}");
+}
+
+#[test]
+fn concat_needs_one_title_per_file() {
+    let source = fixture("talk.mp4");
+    let run = bin()
+        .arg("concat")
+        .arg(&source)
+        .arg(&source)
+        .args(["-o", "out.mp4", "--title", "Seul"])
+        .output()
+        .unwrap();
+    assert!(!run.status.success());
+}
+
+#[test]
+fn a_dash_output_is_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = bin()
+        .current_dir(dir.path())
+        .arg("export")
+        .arg(fixture("talk.json"))
+        .args(["-f", "txt", "-o", "-"])
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    assert!(!run.stdout.is_empty());
+    assert!(!dir.path().join("-").exists());
+}
+
+fn verbatim(args: &[&str]) -> Output {
+    bin().args(args).output().unwrap()
+}
+
+fn text(path: &std::path::Path) -> String {
+    path.to_str().unwrap().to_string()
+}
+
+/// A fixture copy joined to itself: two chapters of 14 s and a third, for the commands that read chapters.
+fn chaptered(dir: &std::path::Path) -> PathBuf {
+    let source = text(&fixture("talk.mp4"));
+    let out = dir.join("chaptered.mp4");
+    let run = verbatim(&[
+        "concat",
+        "-q",
+        &source,
+        &source,
+        &source,
+        "-o",
+        &text(&out),
+        "-t",
+        "Un / a",
+        "-t",
+        "Deux",
+        "-t",
+        "Trois",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    out
+}
+
+#[test]
+fn concat_takes_folders_in_natural_order() {
+    if !has_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let group = dir.path().join("Jour A");
+    std::fs::create_dir(&group).unwrap();
+    for name in ["clip 10.mp4", "clip 2.mp4", ".clip 1.mp4", "notes.txt"] {
+        std::fs::copy(fixture("talk.mp4"), group.join(name)).unwrap();
+    }
+    let out = dir.path().join("o.mp4");
+    let run = verbatim(&[
+        "concat",
+        &text(&group),
+        "-o",
+        &text(&out),
+        "--dry-run",
+        "--json",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let v: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    let titles: Vec<&str> = v["chapters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Jour A — clip 2", "Jour A — clip 10"]);
+    assert!(!out.exists(), "a dry run writes nothing");
+}
+
+#[test]
+fn concat_reencodes_files_that_differ() {
+    if !has_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let small = dir.path().join("small.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-i"])
+        .arg(fixture("talk.mp4"))
+        .args(["-t", "2", "-vf", "scale=320:-2", "-preset", "ultrafast"])
+        .arg(&small)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let source = text(&fixture("talk.mp4"));
+    let out = dir.path().join("mixed.mp4");
+    let refused = verbatim(&["concat", &source, &text(&small), "-o", &text(&out)]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--reencode"));
+    let run = verbatim(&[
+        "concat",
+        "-q",
+        &source,
+        &text(&small),
+        "-o",
+        &text(&out),
+        "--reencode",
+        "--preset",
+        "ultrafast",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    assert!((duration(&out) - duration(&fixture("talk.mp4")) - 2.0).abs() < 0.3);
+    let listed = verbatim(&["chapters", &text(&out), "--json"]);
+    let v: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(v["chapters"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn chapters_read_back_and_check_for_youtube() {
+    if !has_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = chaptered(dir.path());
+    let run = verbatim(&["chapters", &text(&file), "--check"]);
+    assert!(run.status.success(), "{run:?}");
+    let lines = String::from_utf8_lossy(&run.stdout).into_owned();
+    assert_eq!(lines.lines().count(), 3, "{lines}");
+    assert!(lines.starts_with("0:00 Un / a\n"), "{lines}");
+    let no_chapters = verbatim(&["chapters", &text(&fixture("talk.mp4")), "--check"]);
+    assert!(!no_chapters.status.success());
+}
+
+#[test]
+fn split_by_chapters_and_at_times() {
+    if !has_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let file = chaptered(dir.path());
+    let pieces = dir.path().join("pieces");
+    let run = verbatim(&[
+        "split",
+        "-q",
+        &text(&file),
+        "--by-chapters",
+        "--fast",
+        "-o",
+        &text(&pieces),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let one = pieces.join("01 - Un - a.mp4");
+    assert!(one.exists());
+    assert!((duration(&one) - duration(&fixture("talk.mp4"))).abs() < 0.5);
+    assert!(pieces.join("03 - Trois.mp4").exists());
+
+    // Picture and sound of the same length, as real clips have.
+    let even = dir.path().join("even.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-i"])
+        .arg(fixture("talk.mp4"))
+        .args([
+            "-t",
+            "10",
+            "-preset",
+            "ultrafast",
+            "-af",
+            "apad",
+            "-shortest",
+        ])
+        .arg(&even)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let joined = dir.path().join("even-joined.mp4");
+    let run = verbatim(&[
+        "concat",
+        "-q",
+        &text(&even),
+        &text(&even),
+        &text(&even),
+        "-o",
+        &text(&joined),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let even_pieces = dir.path().join("even-pieces");
+    let run = verbatim(&[
+        "split",
+        "-q",
+        &text(&joined),
+        "--by-chapters",
+        "--fast",
+        "-o",
+        &text(&even_pieces),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    for entry in std::fs::read_dir(&even_pieces).unwrap() {
+        let piece = entry.unwrap().path();
+        assert!(
+            (duration(&piece) - duration(&even)).abs() < 0.3,
+            "a piece must not open on the previous chapter: {} {}",
+            piece.display(),
+            duration(&piece)
+        );
+    }
+
+    let parts = dir.path().join("parts");
+    let source = text(&fixture("talk.mp4"));
+    let run = verbatim(&[
+        "split",
+        "-q",
+        &source,
+        "--at",
+        "4,8",
+        "--preset",
+        "ultrafast",
+        "-o",
+        &text(&parts),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    assert!((duration(&parts.join("01 - Part 1.mp4")) - 4.0).abs() < 0.2);
+    assert!(parts.join("03 - Part 3.mp4").exists());
+
+    assert!(
+        !verbatim(&["split", &source, "--at", "999", "-o", &text(&parts)])
+            .status
+            .success()
+    );
+    assert!(
+        !verbatim(&["split", &source, "-o", &text(&parts)])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn frames_at_times_and_chapters() {
+    if !has_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let source = text(&fixture("talk.mp4"));
+    let one = dir.path().join("one.jpg");
+    let run = verbatim(&[
+        "frame",
+        "-q",
+        &source,
+        "--at",
+        "2",
+        "-o",
+        &text(&one),
+        "--width",
+        "320",
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    assert!(std::fs::metadata(&one).unwrap().len() > 0);
+    let file = chaptered(dir.path());
+    let shots = dir.path().join("shots");
+    let run = verbatim(&[
+        "frame",
+        "-q",
+        &text(&file),
+        "--by-chapters",
+        "-o",
+        &text(&shots),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    assert_eq!(std::fs::read_dir(&shots).unwrap().count(), 3);
+    assert!(
+        !verbatim(&["frame", &source, "--at", "999", "-o", &text(&one)])
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn loudness_measures_and_corrects() {
+    if !has_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let source = text(&fixture("talk.mp4"));
+    let out = dir.path().join("loud.mp4");
+    let run = verbatim(&[
+        "loudness",
+        "-q",
+        &source,
+        "--json",
+        "--target",
+        "-16",
+        "-o",
+        &text(&out),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let before: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert!(before["measured"]["integrated"].as_f64().is_some());
+    let after = verbatim(&["loudness", "-q", &text(&out), "--json"]);
+    let after: serde_json::Value = serde_json::from_slice(&after.stdout).unwrap();
+    let level = after["measured"]["integrated"].as_f64().unwrap();
+    assert!((level + 16.0).abs() < 1.5, "{level}");
+}
+
+#[test]
+fn several_files_to_transcribe_need_a_folder() {
+    let source = text(&fixture("talk.mp4"));
+    let run = verbatim(&["transcribe", &source, &source]);
+    assert!(!run.status.success());
+    assert!(String::from_utf8_lossy(&run.stderr).contains("-o DIR"));
+}
+
+#[test]
+fn completions_list_the_commands() {
+    let run = verbatim(&["completions", "zsh"]);
+    assert!(run.status.success(), "{run:?}");
+    assert!(String::from_utf8_lossy(&run.stdout).contains("concat"));
+}

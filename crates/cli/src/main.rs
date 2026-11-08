@@ -5,6 +5,12 @@
 //! segments    the transcript as numbered, timed segments (to choose cuts from)
 //! plan        the cuts as a cut list (JSON), without touching the media
 //! cut         write the media without the cut parts
+//! concat      join media end to end, with a chapter for each
+//! chapters    the chapters a file holds, as YouTube timestamps or JSON
+//! split       one file per chapter, or at given times
+//! frame       still images: thumbnails
+//! loudness    measure the sound, or bring it to a target level
+//! completions the shell completion script
 //! export      a transcript (the CLI's or the site's JSON) to another format
 //!
 //! The CLI reads no natural language: an agent (see `verbatim skill`) turns
@@ -15,7 +21,7 @@ mod media;
 mod mel;
 
 use anyhow::{Context, Result, bail};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use verbatim_edl::{
@@ -41,11 +47,13 @@ enum Command {
     Info { media: PathBuf },
     /// Transcribe a video or audio file (Parakeet, or Canary with --lang fr|de|es).
     Transcribe {
-        media: PathBuf,
+        /// Files or folders. Several files need -o DIR.
+        #[arg(required = true, num_args = 1..)]
+        media: Vec<PathBuf>,
         /// txt, txt-timed, srt, vtt, md, json, csv; comma-separated or repeated. Default: from -o's extension, else txt.
         #[arg(long, short)]
         format: Vec<String>,
-        /// A file, or a directory for several formats. Default: stdout.
+        /// A file, or a directory for several formats. Default, or `-`: stdout.
         #[arg(long, short)]
         output: Option<PathBuf>,
         /// Transcribe again even when a cached transcript exists.
@@ -119,6 +127,104 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Join files end to end into one, with a chapter for each.
+    Concat {
+        /// Files or folders, in order. A folder's files come in natural order (2 before 10).
+        #[arg(required = true, num_args = 1..)]
+        media: Vec<PathBuf>,
+        /// The joined media. The sources are never modified.
+        #[arg(long, short)]
+        output: PathBuf,
+        /// A chapter title for each file, in order. Default: the file names.
+        #[arg(long, short)]
+        title: Vec<String>,
+        /// Also write the chapters here as `0:00 Title` lines, the form a YouTube description takes.
+        #[arg(long, value_name = "FILE")]
+        chapters: Option<PathBuf>,
+        /// Encode the files alike instead of copying them, for files that differ in codec, size or frame rate.
+        #[arg(long)]
+        reencode: bool,
+        #[command(flatten)]
+        encode: EncodeArgs,
+        /// Also write the whole transcript as subtitles next to the result (.srt).
+        #[arg(long)]
+        subtitles: bool,
+        #[command(flatten)]
+        speech: SpeechArgs,
+        /// Show the chapters and stop.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The chapters a file holds, as `0:00 Title` lines or JSON.
+    Chapters {
+        media: PathBuf,
+        /// Fail when YouTube would not accept them as chapters.
+        #[arg(long)]
+        check: bool,
+        /// Print them as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// One file per chapter, or at given times. The source is never modified.
+    Split {
+        media: PathBuf,
+        /// Cut here: times, comma-separated or repeated (1:30,4:00).
+        #[arg(long, value_name = "TIMES")]
+        at: Vec<String>,
+        /// Cut at the file's chapters, named after them.
+        #[arg(long)]
+        by_chapters: bool,
+        /// The folder for the pieces.
+        #[arg(long, short)]
+        output: PathBuf,
+        /// Copy the streams instead of re-encoding: much faster, each cut snaps to the keyframe before it.
+        #[arg(long)]
+        fast: bool,
+        #[command(flatten)]
+        encode: EncodeArgs,
+        /// Show the pieces and stop.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Still images of a video: thumbnails.
+    Frame {
+        media: PathBuf,
+        /// Times, comma-separated or repeated (1:30,4:00).
+        #[arg(long, value_name = "TIMES")]
+        at: Vec<String>,
+        /// One image a few seconds into each chapter.
+        #[arg(long)]
+        by_chapters: bool,
+        /// An image file for one frame (.jpg, .png), a folder for several.
+        #[arg(long, short)]
+        output: PathBuf,
+        /// Width in pixels, the height following. Default: the video's.
+        #[arg(long)]
+        width: Option<u32>,
+    },
+    /// Measure the sound's loudness, or with -o bring it to a target; the picture is copied.
+    Loudness {
+        media: PathBuf,
+        /// Target in LUFS. YouTube plays at -14.
+        #[arg(long, default_value_t = -14.0, allow_hyphen_values = true)]
+        target: f64,
+        /// Write the corrected media here.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+        #[arg(long, default_value = "192k")]
+        audio_bitrate: String,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print the completion script for a shell.
+    Completions { shell: clap_complete::Shell },
     /// The speech models: status, download, path, remove.
     Model {
         #[arg(value_parser = ["status", "download", "path", "remove"], default_value = "status")]
@@ -341,7 +447,7 @@ fn write_exports(
     stem: &str,
     quiet: bool,
 ) -> Result<()> {
-    match output {
+    match output.filter(|o| *o != Path::new("-")) {
         None => {
             for f in formats {
                 print!("{}", verbatim_edl::render(doc, *f));
@@ -366,6 +472,215 @@ fn write_exports(
         }
     }
     Ok(())
+}
+
+/// `0:00 Title` per chapter. Times round down: a chapter never opens after its first second.
+fn chapter_lines(chapters: &[media::Chapter]) -> String {
+    chapters
+        .iter()
+        .map(|c| format!("{} {}\n", format_clock(c.start.floor(), false), c.title))
+        .collect()
+}
+
+const MEDIA_EXTENSIONS: [&str; 13] = [
+    "mp4", "mov", "mkv", "webm", "m4v", "avi", "mp3", "m4a", "aac", "wav", "flac", "ogg", "opus",
+];
+
+/// Names compared as people read them: `2` before `10`, case aside.
+fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let (mut i, mut j) = (0, 0);
+    let run = |s: &[char], from: usize| s[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    while i < a.len() && j < b.len() {
+        if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
+            let (la, lb) = (run(&a, i), run(&b, j));
+            let digits = |s: &[char]| -> String {
+                let t: String = s.iter().collect();
+                t.trim_start_matches('0').to_string()
+            };
+            let (x, y) = (digits(&a[i..i + la]), digits(&b[j..j + lb]));
+            let order = x.len().cmp(&y.len()).then_with(|| x.cmp(&y));
+            if order.is_ne() {
+                return order;
+            }
+            i += la;
+            j += lb;
+            continue;
+        }
+        let order = a[i].to_lowercase().cmp(b[j].to_lowercase());
+        if order.is_ne() {
+            return order;
+        }
+        i += 1;
+        j += 1;
+    }
+    (a.len() - i).cmp(&(b.len() - j))
+}
+
+struct Input {
+    path: PathBuf,
+    /// The folder it was found in, when the command was given a folder.
+    group: Option<String>,
+}
+
+impl Input {
+    fn stem(&self) -> String {
+        self.path
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+    }
+
+    /// Unique across folders: `Folder - file`.
+    fn output_stem(&self) -> String {
+        match &self.group {
+            Some(g) => format!("{g} - {}", self.stem()),
+            None => self.stem(),
+        }
+    }
+
+    fn title(&self) -> String {
+        match &self.group {
+            Some(g) => format!("{g} — {}", self.stem()),
+            None => self.stem(),
+        }
+    }
+}
+
+/// Each folder replaced by the media inside it, in natural order. Files stay as given.
+fn expand_inputs(given: &[PathBuf]) -> Result<Vec<Input>> {
+    let mut out = Vec::new();
+    for path in given {
+        if !path.is_dir() {
+            out.push(Input {
+                path: path.clone(),
+                group: None,
+            });
+            continue;
+        }
+        let group = std::fs::canonicalize(path)?
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        let mut files: Vec<PathBuf> = std::fs::read_dir(path)
+            .with_context(|| format!("reading {}", path.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && !p
+                        .file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with('.'))
+                    && p.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                        MEDIA_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str())
+                    })
+            })
+            .collect();
+        files.sort_by(|a, b| natural_cmp(&a.to_string_lossy(), &b.to_string_lossy()));
+        if files.is_empty() {
+            bail!("{} holds no audio or video file", path.display());
+        }
+        out.extend(files.into_iter().map(|path| Input {
+            path,
+            group: group.clone(),
+        }));
+    }
+    Ok(out)
+}
+
+fn encode_of(a: &EncodeArgs) -> media::Encode {
+    media::Encode {
+        codec: a.codec,
+        crf: a.crf,
+        preset: a.preset.clone(),
+        audio_bitrate: a.audio_bitrate.clone(),
+        no_video: a.no_video,
+        no_audio: a.no_audio,
+    }
+}
+
+/// What YouTube would refuse in these chapters. It wants the first at 0:00, at least three, each 10 s or longer.
+fn youtube_problems(chapters: &[media::Chapter]) -> Vec<String> {
+    let mut out = Vec::new();
+    if chapters.len() < 3 {
+        out.push(format!(
+            "YouTube needs at least 3 chapters: there are {}",
+            chapters.len()
+        ));
+    }
+    if chapters.first().is_some_and(|c| c.start.floor() != 0.0) {
+        out.push("YouTube needs the first chapter at 0:00".to_string());
+    }
+    for c in chapters {
+        if c.end - c.start < 10.0 {
+            out.push(format!(
+                "YouTube needs chapters of 10 s or more: \"{}\" lasts {:.1} s",
+                c.title,
+                c.end - c.start
+            ));
+        }
+    }
+    out
+}
+
+/// One transcript for media played one after the other, each at its start time.
+fn joined_transcript(parts: &[(Transcript, f64)], duration: f64) -> Transcript {
+    let shifted = |pieces: &[Piece], by: f64| -> Vec<Piece> {
+        pieces
+            .iter()
+            .map(|p| Piece {
+                text: p.text.clone(),
+                start: p.start + by,
+                end: p.end + by,
+            })
+            .collect()
+    };
+    Transcript {
+        text: parts
+            .iter()
+            .map(|(t, _)| t.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        language: parts.first().and_then(|(t, _)| t.language.clone()),
+        duration: Some(duration),
+        segments: parts
+            .iter()
+            .flat_map(|(t, by)| shifted(&t.segments, *by))
+            .collect(),
+        words: parts
+            .iter()
+            .flat_map(|(t, by)| shifted(&t.words, *by))
+            .collect(),
+        word_timings: parts
+            .first()
+            .map_or_else(|| "none".to_string(), |(t, _)| t.word_timings.clone()),
+    }
+}
+
+/// `1:30,4:00` given once or repeated → sorted seconds.
+fn parse_times(lists: &[String]) -> Result<Vec<f64>> {
+    let mut out = Vec::new();
+    for item in lists
+        .iter()
+        .flat_map(|l| l.split(','))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.push(parse_seconds(item).map_err(anyhow::Error::msg)?);
+    }
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    Ok(out)
+}
+
+/// A title as a file name: nothing a file system or a shell would trip on.
+fn file_safe(title: &str) -> String {
+    let clean: String = title
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            c if c.is_control() => ' ',
+            c => c,
+        })
+        .collect();
+    clean.trim().trim_matches('.').trim().to_string()
 }
 
 /// `12,15-18` → the 1-based numbers it lists.
@@ -616,18 +931,29 @@ fn run(cli: Cli) -> Result<()> {
             no_cache,
             speech,
         } => {
+            let inputs = expand_inputs(&media)?;
             let formats = formats(&format, output.as_deref())?;
-            let t = transcript_for(&media, None, no_cache, &speech, quiet)?;
-            let stem = media
-                .file_stem()
-                .map_or_else(|| "transcript".into(), |s| s.to_string_lossy().into_owned());
-            write_exports(
-                &doc_for(&media, t),
-                &formats,
-                output.as_deref(),
-                &stem,
-                quiet,
-            )
+            let output = output.filter(|o| o != Path::new("-"));
+            if inputs.len() > 1 {
+                match &output {
+                    None => bail!("{} files to transcribe: give -o DIR", inputs.len()),
+                    Some(o) if o.is_file() => {
+                        bail!("{} files to transcribe: -o must be a folder", inputs.len())
+                    }
+                    Some(o) => std::fs::create_dir_all(o)?,
+                }
+            }
+            for input in &inputs {
+                let t = transcript_for(&input.path, None, no_cache, &speech, quiet)?;
+                write_exports(
+                    &doc_for(&input.path, t),
+                    &formats,
+                    output.as_deref(),
+                    &input.output_stem(),
+                    quiet,
+                )?;
+            }
+            Ok(())
         }
         Command::Segments {
             media,
@@ -686,7 +1012,7 @@ fn run(cli: Cli) -> Result<()> {
             let p = plan(&media, &edit, probe.duration, quiet)?;
             note(quiet, describe(&p.cuts));
             let body = format!("{}\n", serde_json::to_string_pretty(&p.cuts)?);
-            match output {
+            match output.filter(|o| o != Path::new("-")) {
                 Some(o) => {
                     std::fs::write(&o, body).with_context(|| format!("writing {}", o.display()))
                 }
@@ -735,15 +1061,15 @@ fn run(cli: Cli) -> Result<()> {
             if std::fs::canonicalize(&media).ok() == std::fs::canonicalize(&output).ok() {
                 bail!("the output would overwrite the source");
             }
-            let enc = media::Encode {
-                codec: encode.codec,
-                crf: encode.crf,
-                preset: encode.preset.clone(),
-                audio_bitrate: encode.audio_bitrate.clone(),
-                no_video: encode.no_video,
-                no_audio: encode.no_audio,
-            };
-            media::render(&media, &output, &p.cuts.keeps(), &probe, fast, &enc, quiet)?;
+            media::render(
+                &media,
+                &output,
+                &p.cuts.keeps(),
+                &probe,
+                fast,
+                &encode_of(&encode),
+                quiet,
+            )?;
             if subtitles {
                 let t = match p.transcript {
                     Some(ref t) => t.clone(),
@@ -765,6 +1091,309 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 note(quiet, format!("Wrote {}", output.display()));
             }
+            Ok(())
+        }
+        Command::Concat {
+            media,
+            output,
+            title,
+            chapters: chapters_file,
+            reencode,
+            encode,
+            subtitles,
+            speech,
+            dry_run,
+            json,
+        } => {
+            let inputs = expand_inputs(&media)?;
+            if inputs.len() < 2 {
+                bail!("nothing to join: {} file", inputs.len());
+            }
+            if !title.is_empty() && title.len() != inputs.len() {
+                bail!(
+                    "{} titles for {} files: give one --title per file, or none",
+                    title.len(),
+                    inputs.len()
+                );
+            }
+            let target = std::fs::canonicalize(&output).ok();
+            let mut chapters = Vec::with_capacity(inputs.len());
+            let mut probes = Vec::with_capacity(inputs.len());
+            let mut at = 0.0;
+            let reference = media::stream_signature(&inputs[0].path)?;
+            for (i, input) in inputs.iter().enumerate() {
+                let m = &input.path;
+                if target.is_some() && std::fs::canonicalize(m).ok() == target {
+                    bail!("the output would overwrite the source {}", m.display());
+                }
+                if !reencode && media::stream_signature(m)? != reference {
+                    bail!(
+                        "{} is not encoded like {}: add --reencode to encode them alike",
+                        m.display(),
+                        inputs[0].path.display()
+                    );
+                }
+                let probe = media::probe(m)?;
+                let name = title.get(i).cloned().unwrap_or_else(|| input.title());
+                chapters.push(media::Chapter {
+                    title: name,
+                    start: at,
+                    end: at + probe.duration,
+                });
+                at += probe.duration;
+                probes.push(probe);
+            }
+            let lines = chapter_lines(&chapters);
+            let warnings = youtube_problems(&chapters);
+            let files: Vec<PathBuf> = inputs.iter().map(|i| i.path.clone()).collect();
+            if !dry_run {
+                if reencode {
+                    media::concat_reencode(
+                        &files,
+                        &probes,
+                        &chapters,
+                        &output,
+                        &encode_of(&encode),
+                        quiet,
+                    )?;
+                } else {
+                    media::concat(&files, &chapters, &output, quiet)?;
+                }
+                if let Some(file) = &chapters_file {
+                    std::fs::write(file, &lines)?;
+                    note(quiet, format!("Wrote {}", file.display()));
+                }
+                if subtitles {
+                    let mut parts = Vec::with_capacity(inputs.len());
+                    for (input, chapter) in inputs.iter().zip(&chapters) {
+                        let t = transcript_for(&input.path, None, false, &speech, quiet)?;
+                        parts.push((t, chapter.start));
+                    }
+                    let doc = doc_for(&output, joined_transcript(&parts, at));
+                    let srt = output.with_extension("srt");
+                    std::fs::write(&srt, verbatim_edl::render(&doc, Format::Srt))?;
+                    note(quiet, format!("Wrote {}", srt.display()));
+                }
+            }
+            for w in &warnings {
+                note(quiet, format!("note: {w}"));
+            }
+            if json {
+                let result = json!({ "chapters": chapters, "duration": at, "warnings": warnings, "output": (!dry_run).then(|| output.display().to_string()) });
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else if dry_run {
+                print!("{lines}");
+            } else {
+                note(quiet, format!("Wrote {}", output.display()));
+            }
+            Ok(())
+        }
+        Command::Chapters { media, check, json } => {
+            let chapters = media::chapters(&media)?;
+            let problems = youtube_problems(&chapters);
+            if json {
+                let result = json!({ "chapters": chapters, "problems": problems });
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                print!("{}", chapter_lines(&chapters));
+            }
+            if check && !problems.is_empty() {
+                bail!("{}", problems.join("; "));
+            }
+            Ok(())
+        }
+        Command::Split {
+            media: file,
+            at,
+            by_chapters,
+            output,
+            fast,
+            encode,
+            dry_run,
+            json,
+        } => {
+            if by_chapters == !at.is_empty() {
+                bail!("say where to cut: --at TIMES or --by-chapters");
+            }
+            let probe = media::probe(&file)?;
+            let pieces: Vec<media::Chapter> = if by_chapters {
+                let found = media::chapters(&file)?;
+                if found.is_empty() {
+                    bail!("{} has no chapters", file.display());
+                }
+                found
+            } else {
+                let times = parse_times(&at)?;
+                if let Some(t) = times.iter().find(|t| **t <= 0.0 || **t >= probe.duration) {
+                    bail!(
+                        "{} is not inside the media ({:.3} s)",
+                        format_clock(*t, true),
+                        probe.duration
+                    );
+                }
+                let mut edges = vec![0.0];
+                edges.extend(times);
+                edges.push(probe.duration);
+                edges
+                    .windows(2)
+                    .enumerate()
+                    .map(|(i, w)| media::Chapter {
+                        title: format!("Part {}", i + 1),
+                        start: w[0],
+                        end: w[1],
+                    })
+                    .collect()
+            };
+            let ext = file
+                .extension()
+                .map_or_else(|| "mp4".into(), |e| e.to_string_lossy().into_owned());
+            let width = pieces.len().to_string().len().max(2);
+            let name = |i: usize, c: &media::Chapter| {
+                output.join(format!("{:0width$} - {}.{ext}", i + 1, file_safe(&c.title)))
+            };
+            if !dry_run {
+                std::fs::create_dir_all(&output)?;
+                let enc = encode_of(&encode);
+                for (i, c) in pieces.iter().enumerate() {
+                    let out = name(i, c);
+                    if std::fs::canonicalize(&file).ok() == std::fs::canonicalize(&out).ok() {
+                        bail!("the output would overwrite the source");
+                    }
+                    // A copy snaps back to the keyframe before the cut, and a chapter's own first
+                    // keyframe sits just after its start (the decoder's delay): from exactly
+                    // the start, the piece would open on the end of the previous chapter.
+                    let start = if fast && by_chapters {
+                        c.start + 0.1
+                    } else {
+                        c.start
+                    };
+                    media::render(
+                        &file,
+                        &out,
+                        &[Range::new(start, c.end)],
+                        &probe,
+                        fast,
+                        &enc,
+                        quiet,
+                    )?;
+                    note(quiet, format!("Wrote {}", out.display()));
+                }
+            }
+            if json {
+                let list: Vec<_> = pieces
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| json!({ "title": c.title, "start": c.start, "end": c.end, "output": name(i, c).display().to_string() }))
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else if dry_run {
+                for (i, c) in pieces.iter().enumerate() {
+                    println!("{} {}", format_clock(c.start, true), name(i, c).display());
+                }
+            }
+            Ok(())
+        }
+        Command::Frame {
+            media: file,
+            at,
+            by_chapters,
+            output,
+            width,
+        } => {
+            if by_chapters == !at.is_empty() {
+                bail!("say which frames: --at TIMES or --by-chapters");
+            }
+            let probe = media::probe(&file)?;
+            if !probe.has_video {
+                bail!("{} has no picture", file.display());
+            }
+            // A few seconds in: a chapter's very first frame is often a fade or a blur.
+            let shots: Vec<(f64, String)> = if by_chapters {
+                let found = media::chapters(&file)?;
+                if found.is_empty() {
+                    bail!("{} has no chapters", file.display());
+                }
+                let width = found.len().to_string().len().max(2);
+                found
+                    .iter()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        let inside = c.start + 3.0_f64.min((c.end - c.start) / 2.0);
+                        (
+                            inside,
+                            format!("{:0width$} - {}.jpg", i + 1, file_safe(&c.title)),
+                        )
+                    })
+                    .collect()
+            } else {
+                parse_times(&at)?
+                    .into_iter()
+                    .map(|t| {
+                        (
+                            t,
+                            format!("{}.jpg", format_clock(t, true).replace(':', "-")),
+                        )
+                    })
+                    .collect()
+            };
+            if let Some((t, _)) = shots.iter().find(|(t, _)| *t >= probe.duration) {
+                bail!(
+                    "{} is past the end of the media ({:.3} s)",
+                    format_clock(*t, true),
+                    probe.duration
+                );
+            }
+            let single = shots.len() == 1 && output.extension().is_some() && !output.is_dir();
+            if !single {
+                std::fs::create_dir_all(&output)?;
+            }
+            for (t, name) in &shots {
+                let out = if single {
+                    output.clone()
+                } else {
+                    output.join(name)
+                };
+                media::frame(&file, *t, &out, width)?;
+                note(quiet, format!("Wrote {}", out.display()));
+            }
+            Ok(())
+        }
+        Command::Loudness {
+            media: file,
+            target,
+            output,
+            audio_bitrate,
+            json,
+        } => {
+            let measured = media::measure_loudness(&file, target)?;
+            if let Some(out) = &output {
+                if std::fs::canonicalize(&file).ok() == std::fs::canonicalize(out).ok() {
+                    bail!("the output would overwrite the source");
+                }
+                media::normalize_loudness(&file, &measured, target, out, &audio_bitrate, quiet)?;
+                note(quiet, format!("Wrote {}", out.display()));
+            }
+            if json {
+                let result = json!({ "measured": measured, "target": target, "output": output.as_ref().map(|o| o.display().to_string()) });
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "{:.1} LUFS, peak {:.1} dBTP, range {:.1} LU (target {target:.1} LUFS: {:+.1} dB)",
+                    measured.integrated,
+                    measured.true_peak,
+                    measured.range,
+                    target - measured.integrated
+                );
+            }
+            Ok(())
+        }
+        Command::Completions { shell } => {
+            clap_complete::generate(
+                shell,
+                &mut Cli::command(),
+                "verbatim",
+                &mut std::io::stdout(),
+            );
             Ok(())
         }
         Command::Model { action, engine } => {
@@ -841,6 +1470,68 @@ mod tests {
         assert!(segment_numbers(&["0".into()]).is_err());
         assert!(segment_numbers(&["5-2".into()]).is_err());
         assert!(segment_numbers(&["douze".into()]).is_err());
+    }
+
+    #[test]
+    fn names_sort_as_people_read_them() {
+        use std::cmp::Ordering::*;
+        assert_eq!(natural_cmp("clip 2", "clip 10"), Less);
+        assert_eq!(natural_cmp("Clip 02", "clip 2"), Equal);
+        assert_eq!(natural_cmp("a", "ab"), Less);
+    }
+
+    #[test]
+    fn youtube_rules() {
+        let chapter = |start: f64, end: f64| media::Chapter {
+            title: "x".into(),
+            start,
+            end,
+        };
+        assert!(
+            youtube_problems(&[chapter(0.0, 20.0), chapter(20.0, 40.0), chapter(40.0, 60.0)])
+                .is_empty()
+        );
+        assert_eq!(
+            youtube_problems(&[chapter(0.0, 20.0), chapter(20.0, 40.0)]).len(),
+            1
+        );
+        assert_eq!(
+            youtube_problems(&[chapter(5.0, 20.0), chapter(20.0, 40.0), chapter(40.0, 45.0)]).len(),
+            2
+        );
+    }
+
+    #[test]
+    fn joined_transcripts_are_shifted() {
+        let t = |text: &str| Transcript {
+            text: text.into(),
+            language: Some("fr".into()),
+            duration: Some(5.0),
+            segments: vec![Piece {
+                text: text.into(),
+                start: 1.0,
+                end: 2.0,
+            }],
+            words: vec![],
+            word_timings: "estimated".into(),
+        };
+        let joined = joined_transcript(&[(t("un"), 0.0), (t("deux"), 10.0)], 15.0);
+        assert_eq!(joined.segments[1].start, 11.0);
+        assert_eq!(joined.text, "un deux");
+    }
+
+    #[test]
+    fn chapter_titles_become_safe_file_names() {
+        assert_eq!(file_safe("Upper A — Ex: 1/2?"), "Upper A — Ex- 1-2-");
+    }
+
+    #[test]
+    fn times_are_sorted_and_deduplicated() {
+        assert_eq!(
+            parse_times(&["1:30,10".into(), "90".into()]).unwrap(),
+            vec![10.0, 90.0]
+        );
+        assert!(parse_times(&["nope".into()]).is_err());
     }
 
     #[test]

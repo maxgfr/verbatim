@@ -68,6 +68,18 @@ bigger), `--preset medium` (`ultrafast` … `veryslow`), `--audio-bitrate 192k`,
 `.m4a`/`.mp3`/`.wav` write audio only. `--subtitles` also writes the result's transcript as `.srt`.
 `--json` prints `{cuts, keeps, outputDuration, output, command}`.
 
+## Join, chapters, frames, loudness
+
+| The user wants | Command |
+|---|---|
+| Several videos made into one | `verbatim concat a.mp4 b.mp4 -o all.mp4`, or folders (`concat "Day A" "Day B"`), natural order. Streams are copied; `--reencode` when the files differ. `--title` per file, `--dry-run` shows the chapters |
+| YouTube timestamps | `concat … --chapters chapters.txt`, or `verbatim chapters all.mp4 --check` on a file that has them (`--check` fails on what YouTube refuses) |
+| Subtitles of the joined video | `concat … --subtitles --lang fr` |
+| One file per chapter or part | `verbatim split all.mp4 --by-chapters -o parts/`, or `--at 1:30,4:00`; `--fast` copies |
+| Thumbnails | `verbatim frame all.mp4 --at 1:30 -o cover.jpg`, or `--by-chapters -o thumbs/`; `--width 1280` |
+| The sound's level | `verbatim loudness talk.mp4` measures; with `-o out.mp4` it brings it to `--target` (-14 LUFS by default) and copies the picture |
+| Transcripts of a whole folder | `verbatim transcribe "Day A" --lang fr -f srt -o subs/` |
+
 ## Scripts
 
 ```bash

@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result, bail};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use verbatim_edl::Range;
 
@@ -130,6 +130,28 @@ pub fn decode(path: &Path) -> Result<Vec<f32>> {
         .collect())
 }
 
+fn video_encoder_args(cmd: &mut Command, encode: &Encode) {
+    let codec = match encode.codec {
+        VideoCodec::H264 => "libx264",
+        VideoCodec::H265 => "libx265",
+    };
+    let crf = encode.crf.to_string();
+    cmd.args([
+        "-c:v",
+        codec,
+        "-preset",
+        &encode.preset,
+        "-crf",
+        &crf,
+        "-pix_fmt",
+        "yuv420p",
+    ]);
+    if encode.codec == VideoCodec::H265 {
+        // Apple players need the hvc1 tag.
+        cmd.args(["-tag:v", "hvc1"]);
+    }
+}
+
 fn audio_only(out: &Path) -> bool {
     matches!(
         out.extension()
@@ -214,27 +236,8 @@ pub fn render(
         cmd.arg("-filter_complex").arg(&graph);
     }
     if video {
-        let codec = match encode.codec {
-            VideoCodec::H264 => "libx264",
-            VideoCodec::H265 => "libx265",
-        };
-        let crf = encode.crf.to_string();
-        cmd.args([
-            "-map",
-            "[v]",
-            "-c:v",
-            codec,
-            "-preset",
-            &encode.preset,
-            "-crf",
-            &crf,
-            "-pix_fmt",
-            "yuv420p",
-        ]);
-        if encode.codec == VideoCodec::H265 {
-            // Apple players need the hvc1 tag.
-            cmd.args(["-tag:v", "hvc1"]);
-        }
+        cmd.args(["-map", "[v]"]);
+        video_encoder_args(&mut cmd, encode);
     }
     if audio {
         cmd.args(["-map", "[a]"]);
@@ -253,10 +256,15 @@ pub fn render(
     Ok(())
 }
 
+/// A path as a concat list quotes it.
+fn concat_quoted(path: &Path) -> Result<String> {
+    let abs = std::fs::canonicalize(path)?;
+    Ok(abs.to_string_lossy().replace('\'', "'\\''"))
+}
+
 fn render_fast(input: &Path, out: &Path, keeps: &[Range], quiet: bool) -> Result<()> {
     let list = std::env::temp_dir().join(format!("verbatim-{}.concat", std::process::id()));
-    let abs = std::fs::canonicalize(input)?;
-    let quoted = abs.to_string_lossy().replace('\'', "'\\''");
+    let quoted = concat_quoted(input)?;
     let mut body = String::from("ffconcat version 1.0\n");
     for k in keeps {
         body.push_str(&format!(
@@ -283,6 +291,377 @@ fn render_fast(input: &Path, out: &Path, keeps: &[Range], quiet: bool) -> Result
         .status()
         .context("running ffmpeg")?;
     let _ = std::fs::remove_file(&list);
+    if !status.success() {
+        bail!("ffmpeg failed to write {}", out.display());
+    }
+    Ok(())
+}
+
+/// What has to be the same in two files for their streams to be copied one after the other.
+pub fn stream_signature(path: &Path) -> Result<String> {
+    let out = tool("ffprobe")?
+        .args([
+            "-v",
+            "error",
+            "-show_data_hash",
+            "MD5",
+            "-show_entries",
+            "stream=codec_type,codec_name,profile,width,height,r_frame_rate,pix_fmt,time_base,sample_rate,channels,extradata_hash",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .context("running ffprobe")?;
+    if !out.status.success() {
+        bail!(
+            "ffprobe cannot read {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// One input of a concatenation, placed on the output's timeline, in seconds.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Chapter {
+    pub title: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// `chapters` as an ffmetadata file, in milliseconds.
+pub fn chapters_metadata(chapters: &[Chapter]) -> String {
+    let mut body = String::from(";FFMETADATA1\n");
+    for c in chapters {
+        let mut title = String::new();
+        for ch in c.title.chars() {
+            if matches!(ch, '=' | ';' | '#' | '\\' | '\n') {
+                title.push('\\');
+            }
+            title.push(ch);
+        }
+        body.push_str(&format!(
+            "[CHAPTER]\nTIMEBASE=1/1000\nSTART={}\nEND={}\ntitle={title}\n",
+            (c.start * 1000.0).round() as u64,
+            (c.end * 1000.0).round() as u64
+        ));
+    }
+    body
+}
+
+/// Write `inputs` end to end to `out`, streams copied, with a chapter for each.
+pub fn concat(inputs: &[PathBuf], chapters: &[Chapter], out: &Path, quiet: bool) -> Result<()> {
+    let id = std::process::id();
+    let list = std::env::temp_dir().join(format!("verbatim-{id}-join.concat"));
+    let meta = std::env::temp_dir().join(format!("verbatim-{id}-join.ffmeta"));
+    let mut body = String::from("ffconcat version 1.0\n");
+    for input in inputs {
+        body.push_str(&format!("file '{}'\n", concat_quoted(input)?));
+    }
+    std::fs::write(&list, body)?;
+    std::fs::write(&meta, chapters_metadata(chapters))?;
+    let status = tool("ffmpeg")?
+        .args([
+            "-y",
+            "-nostdin",
+            "-v",
+            if quiet { "error" } else { "warning" },
+            if quiet { "-nostats" } else { "-stats" },
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+        ])
+        .arg(&list)
+        .arg("-i")
+        .arg(&meta)
+        .args([
+            "-map",
+            "0",
+            "-map_metadata",
+            "1",
+            "-map_chapters",
+            "1",
+            "-c",
+            "copy",
+        ])
+        .args(faststart(out))
+        .arg(out)
+        .status()
+        .context("running ffmpeg")?;
+    let _ = std::fs::remove_file(&list);
+    let _ = std::fs::remove_file(&meta);
+    if !status.success() {
+        bail!("ffmpeg failed to write {}", out.display());
+    }
+    Ok(())
+}
+
+/// MP4 and MOV open faster on the web with their index up front; other containers have no such option.
+fn faststart(out: &Path) -> &'static [&'static str] {
+    let ext = out
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if matches!(ext.as_deref(), Some("mp4" | "mov" | "m4v" | "m4a")) {
+        &["-movflags", "+faststart"]
+    } else {
+        &[]
+    }
+}
+
+/// The filter graph that brings every input to the first one's picture and sound, then joins them.
+fn normalize_graph(probes: &[Probe], size: Option<(u64, u64, String)>) -> String {
+    let mut graph = String::new();
+    let mut inputs = String::new();
+    for (i, p) in probes.iter().enumerate() {
+        if let Some((w, h, fps)) = &size {
+            graph.push_str(&format!(
+                "[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{i}];"
+            ));
+            inputs.push_str(&format!("[v{i}]"));
+        }
+        if p.has_audio {
+            graph.push_str(&format!(
+                "[{i}:a]aresample=48000,aformat=channel_layouts=stereo[a{i}];"
+            ));
+        } else {
+            // Silence the length of a file that has no sound, so the others stay in step.
+            graph.push_str(&format!(
+                "anullsrc=r=48000:cl=stereo,atrim=duration={:.3}[a{i}];",
+                p.duration
+            ));
+        }
+        inputs.push_str(&format!("[a{i}]"));
+    }
+    let video = u8::from(size.is_some());
+    let label = if size.is_some() { "[v][a]" } else { "[a]" };
+    graph.push_str(&format!(
+        "{inputs}concat=n={}:v={video}:a=1{label}",
+        probes.len()
+    ));
+    graph
+}
+
+fn first_video(probe: &Probe) -> Option<(u64, u64, String)> {
+    let streams = probe.raw["streams"].as_array()?;
+    let v = streams.iter().find(|s| s["codec_type"] == "video")?;
+    Some((
+        v["width"].as_u64()?,
+        v["height"].as_u64()?,
+        v["r_frame_rate"].as_str()?.to_string(),
+    ))
+}
+
+/// Join files that are encoded differently: re-encoded to the first one's size and frame rate.
+pub fn concat_reencode(
+    inputs: &[PathBuf],
+    probes: &[Probe],
+    chapters: &[Chapter],
+    out: &Path,
+    encode: &Encode,
+    quiet: bool,
+) -> Result<()> {
+    let videos = probes.iter().filter(|p| p.has_video).count();
+    if videos != 0 && videos != probes.len() {
+        bail!("some of these files have a picture and others do not: they cannot be joined");
+    }
+    let size = probes.first().and_then(first_video);
+    let video = size.is_some() && !audio_only(out);
+    let graph = normalize_graph(probes, size.filter(|_| video));
+    let meta = std::env::temp_dir().join(format!("verbatim-{}-join.ffmeta", std::process::id()));
+    std::fs::write(&meta, chapters_metadata(chapters))?;
+    let mut cmd = tool("ffmpeg")?;
+    cmd.args([
+        "-y",
+        "-nostdin",
+        "-v",
+        if quiet { "error" } else { "warning" },
+        if quiet { "-nostats" } else { "-stats" },
+    ]);
+    for input in inputs {
+        cmd.arg("-i").arg(input);
+    }
+    let meta_index = inputs.len().to_string();
+    cmd.arg("-i")
+        .arg(&meta)
+        .args(["-filter_complex", &graph])
+        .args(["-map_metadata", &meta_index, "-map_chapters", &meta_index]);
+    if video {
+        cmd.args(["-map", "[v]"]);
+        video_encoder_args(&mut cmd, encode);
+    }
+    cmd.args(["-map", "[a]"]);
+    if !audio_only(out) {
+        cmd.args(["-c:a", "aac", "-b:a", &encode.audio_bitrate]);
+    }
+    let status = cmd
+        .args(faststart(out))
+        .arg(out)
+        .status()
+        .context("running ffmpeg")?;
+    let _ = std::fs::remove_file(&meta);
+    if !status.success() {
+        bail!("ffmpeg failed to write {}", out.display());
+    }
+    Ok(())
+}
+
+/// The chapters a file holds.
+pub fn chapters(path: &Path) -> Result<Vec<Chapter>> {
+    let out = tool("ffprobe")?
+        .args(["-v", "error", "-show_chapters", "-of", "json"])
+        .arg(path)
+        .output()
+        .context("running ffprobe")?;
+    if !out.status.success() {
+        bail!(
+            "ffprobe cannot read {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout)?;
+    let time = |c: &serde_json::Value, key: &str| -> f64 {
+        c[key].as_str().and_then(|t| t.parse().ok()).unwrap_or(0.0)
+    };
+    Ok(v["chapters"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .enumerate()
+                .map(|(i, c)| Chapter {
+                    title: c["tags"]["title"]
+                        .as_str()
+                        .map_or_else(|| format!("Chapter {}", i + 1), str::to_string),
+                    start: time(c, "start_time"),
+                    end: time(c, "end_time"),
+                })
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// One image of the video at `at` seconds, `width` pixels wide when given.
+pub fn frame(input: &Path, at: f64, out: &Path, width: Option<u32>) -> Result<()> {
+    let mut cmd = tool("ffmpeg")?;
+    cmd.args([
+        "-y",
+        "-nostdin",
+        "-v",
+        "error",
+        "-ss",
+        &format!("{at:.3}"),
+        "-i",
+    ])
+    .arg(input)
+    .args(["-frames:v", "1", "-q:v", "2"]);
+    if let Some(w) = width {
+        cmd.args(["-vf", &format!("scale={w}:-2")]);
+    }
+    let status = cmd.arg(out).status().context("running ffmpeg")?;
+    if !status.success() || !out.is_file() {
+        bail!(
+            "ffmpeg could not take a frame at {at:.3} s of {}",
+            input.display()
+        );
+    }
+    Ok(())
+}
+
+/// What the loudness filter measured, in LUFS and dBTP.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Loudness {
+    pub integrated: f64,
+    pub true_peak: f64,
+    pub range: f64,
+    pub threshold: f64,
+    pub offset: f64,
+}
+
+/// The JSON block loudnorm prints last on stderr.
+pub fn parse_loudness(stderr: &str) -> Option<Loudness> {
+    let body = &stderr[stderr.rfind('{')?..=stderr.rfind('}')?];
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    let field = |key: &str| v[key].as_str().and_then(|t| t.parse::<f64>().ok());
+    let l = Loudness {
+        integrated: field("input_i")?,
+        true_peak: field("input_tp")?,
+        range: field("input_lra")?,
+        threshold: field("input_thresh")?,
+        offset: field("target_offset")?,
+    };
+    l.integrated.is_finite().then_some(l)
+}
+
+const TRUE_PEAK: f64 = -1.0;
+const LOUDNESS_RANGE: f64 = 11.0;
+
+pub fn measure_loudness(input: &Path, target: f64) -> Result<Loudness> {
+    let out = tool("ffmpeg")?
+        .args(["-nostdin", "-hide_banner", "-nostats", "-i"])
+        .arg(input)
+        .args([
+            "-vn",
+            "-af",
+            &format!("loudnorm=I={target}:TP={TRUE_PEAK}:LRA={LOUDNESS_RANGE}:print_format=json"),
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .context("running ffmpeg")?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        bail!(
+            "ffmpeg cannot measure {}: {}",
+            input.display(),
+            stderr.trim()
+        );
+    }
+    parse_loudness(&stderr).with_context(|| format!("{} has no sound to measure", input.display()))
+}
+
+/// Bring the sound to `target` LUFS in one linear gain; the picture is copied.
+pub fn normalize_loudness(
+    input: &Path,
+    measured: &Loudness,
+    target: f64,
+    out: &Path,
+    audio_bitrate: &str,
+    quiet: bool,
+) -> Result<()> {
+    let filter = format!(
+        "loudnorm=I={target}:TP={TRUE_PEAK}:LRA={LOUDNESS_RANGE}:measured_I={}:measured_TP={}:measured_LRA={}:measured_thresh={}:offset={}:linear=true",
+        measured.integrated,
+        measured.true_peak,
+        measured.range,
+        measured.threshold,
+        measured.offset
+    );
+    let mut cmd = tool("ffmpeg")?;
+    cmd.args([
+        "-y",
+        "-nostdin",
+        "-v",
+        if quiet { "error" } else { "warning" },
+        if quiet { "-nostats" } else { "-stats" },
+        "-i",
+    ])
+    .arg(input)
+    .args(["-c:v", "copy", "-af", &filter, "-ar", "48000"]);
+    if !audio_only(out) {
+        cmd.args(["-c:a", "aac", "-b:a", audio_bitrate]);
+    }
+    let status = cmd
+        .args(faststart(out))
+        .arg(out)
+        .status()
+        .context("running ffmpeg")?;
     if !status.success() {
         bail!("ffmpeg failed to write {}", out.display());
     }

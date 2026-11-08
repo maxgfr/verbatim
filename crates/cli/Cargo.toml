@@ -18,6 +18,7 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
+clap_complete = "4"
 parakeet-rs = "0.4.3"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
 sha2 = "0.11"
