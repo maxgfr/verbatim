@@ -132,7 +132,7 @@ pub fn join_words<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
 /// Words grouped into segments: at the end of a sentence, before a pause of
 /// `pause` seconds, or past `max_words` words (then at the next comma when one comes soon).
 pub fn segments_from_words(words: &[Piece], pause: f64, max_words: usize) -> Vec<Piece> {
-    let mut out = Vec::new();
+    let mut out: Vec<Piece> = Vec::new();
     let mut cur: Vec<&Piece> = Vec::new();
     let flush = |cur: &mut Vec<&Piece>, out: &mut Vec<Piece>| {
         if let (Some(first), Some(last)) = (cur.first(), cur.last()) {
@@ -145,6 +145,15 @@ pub fn segments_from_words(words: &[Piece], pause: f64, max_words: usize) -> Vec
         cur.clear();
     };
     for (i, w) in words.iter().enumerate() {
+        // A word that is only punctuation belongs to the phrase that just ended.
+        if cur.is_empty()
+            && !w.text.chars().any(char::is_alphanumeric)
+            && let Some(last) = out.last_mut()
+        {
+            last.text = join_words([last.text.as_str(), w.text.as_str()]);
+            last.end = last.end.max(w.end);
+            continue;
+        }
         cur.push(w);
         let t = w.text.trim_end();
         let next_gap = words.get(i + 1).map_or(0.0, |n| n.start - w.end);
@@ -404,5 +413,24 @@ mod tests {
         let t: Transcript = serde_json::from_str(json).unwrap();
         assert_eq!(t.word_timings, "exact");
         assert!(serde_json::to_string(&t).unwrap().contains("wordTimings"));
+    }
+
+    #[test]
+    fn bare_punctuation_stays_with_the_phrase_before_it() {
+        let word = |text: &str, start: f64, end: f64| Piece {
+            text: text.into(),
+            start,
+            end,
+        };
+        let words = [
+            word("de", 0.0, 0.2),
+            word("profil", 0.2, 0.5),
+            word(".", 2.0, 2.2),
+            word("Donc", 3.0, 3.2),
+        ];
+        let segments = segments_from_words(&words, 1.0, 30);
+        assert_eq!(segments.len(), 2, "{segments:?}");
+        assert_eq!(segments[0].text, "de profil.");
+        assert_eq!(segments[1].text, "Donc");
     }
 }

@@ -143,7 +143,8 @@ impl Engine {
     pub fn key(&self) -> String {
         match self {
             Engine::Parakeet => PARAKEET.id.into(),
-            Engine::Canary { language } => format!("{}:{language}", CANARY.id),
+            // v2: transcripts cached before Canary stopped dropping phrases are made again.
+            Engine::Canary { language } => format!("{}:{language}:v2", CANARY.id),
         }
     }
 }
@@ -458,6 +459,10 @@ impl Canary {
         let mut mems: DynValue =
             Tensor::from_array(([6usize, 1, 0, 1024], Vec::<f32>::new()))?.into_dyn();
         let mut first = true;
+        // Whether the model wanted to end the phrase before its first word, and how sure it
+        // was of the words after that one.
+        let mut forced = false;
+        let mut scores: Vec<f32> = Vec::new();
         // Speech runs at a few tokens a second: a phrase past that budget is a decoding loop.
         let seconds = samples.len() as f64 / f64::from(SAMPLE_RATE);
         let budget = prompt + ((seconds * 12.0) as usize + 16).min(512 - prompt);
@@ -475,11 +480,18 @@ impl Canary {
             ))?;
             let (_, logits) = out["logits"].try_extract_tensor::<f32>()?;
             let tail = &logits[logits.len() - vocab..];
-            let next = tail
-                .iter()
-                .enumerate()
-                .max_by(|a, b| a.1.total_cmp(b.1))
-                .map_or(end, |(i, _)| i as i64);
+            let starting = tokens.len() == prompt;
+            let mut next = best_token(tail, None).unwrap_or(end);
+            // The quantized model often ends a phrase before its first word, on speech it
+            // transcribes well once it starts: a stretch that holds sound gets its chance.
+            if starting && next == end {
+                forced = true;
+                next = best_token(tail, Some(end)).unwrap_or(end);
+            }
+            let score = tail
+                .get(next as usize)
+                .copied()
+                .unwrap_or(f32::NEG_INFINITY);
             mems = out
                 .remove("decoder_hidden_states")
                 .context("Canary's decoder gave no state")?;
@@ -487,20 +499,67 @@ impl Canary {
             if next == end {
                 break;
             }
+            if !starting {
+                scores.push(score);
+            }
             tokens.push(next);
             if let Some(keep) = repeating_tail(&tokens[prompt..]) {
                 tokens.truncate(prompt + keep);
                 break;
             }
         }
-        Ok(tokens[prompt..]
+        let text = tokens[prompt..]
             .iter()
             .map(|&t| self.vocab.get(t as usize).map_or("", String::as_str))
             .filter(|t| !t.starts_with("<|"))
             .collect::<String>()
             .trim()
-            .to_string())
+            .to_string();
+        // A pushed start can open on stray punctuation.
+        let text = if forced {
+            text.trim_start_matches(|c: char| !c.is_alphanumeric())
+                .to_string()
+        } else {
+            text
+        };
+        let confidence = scores.iter().sum::<f32>() / scores.len().max(1) as f32;
+        Ok(if forced && !believable(&text, confidence) {
+            String::new()
+        } else {
+            text
+        })
     }
+}
+
+/// The highest score, leaving `skip` out.
+fn best_token(scores: &[f32], skip: Option<i64>) -> Option<i64> {
+    scores
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i as i64) != skip)
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(i, _)| i as i64)
+}
+
+/// Words the model was pushed to say are kept when it was then sure of them
+/// (mean log-probability) and they read as speech: on music or the clank of
+/// weights it produces stray letters ("x o u x") or one phrase over and over.
+fn believable(text: &str, confidence: f32) -> bool {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect::<String>()
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    let real = words.iter().filter(|w| w.chars().count() >= 2).count();
+    let looping = words
+        .windows(2)
+        .any(|p| words.windows(2).filter(|q| *q == p).count() >= 3);
+    confidence >= -0.5 && real >= 2 && !looping
 }
 
 /// Greedy decoding can fall into a loop ("euh, euh, euh…" seventy times): when
@@ -649,6 +708,28 @@ mod tests {
             Engine::resolve(Auto, Some("fr")).unwrap().key(),
             Engine::resolve(Auto, Some("de")).unwrap().key()
         );
+    }
+
+    #[test]
+    fn a_forced_start_keeps_speech_and_drops_noise() {
+        assert!(believable("ok. On passe à l'exercice n. Trois.", -0.4));
+        assert!(believable("en prise neutre voire même en supination", -0.1));
+        assert!(!believable("en prise neutre voire même", -0.9), "unsure");
+        assert!(!believable("x o u x o u x o", -0.3), "stray letters");
+        assert!(!believable("um", -0.1), "one word");
+        assert!(
+            !believable(
+                "Monsieur le Président, Monsieur le Président, Monsieur le Président,",
+                -0.2
+            ),
+            "a loop"
+        );
+    }
+
+    #[test]
+    fn the_best_token_can_leave_one_out() {
+        assert_eq!(best_token(&[-3.0, -0.1, -2.0], None), Some(1));
+        assert_eq!(best_token(&[-3.0, -0.1, -2.0], Some(1)), Some(2));
     }
 
     #[test]
