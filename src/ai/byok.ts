@@ -1,5 +1,5 @@
 // Optional AI with the user's own provider, through llm-connect: the key is
-// encrypted at rest under a non-extractable WebCrypto key, the catalog is the
+// encrypted at rest with PQBox under a device key in IndexedDB, the catalog is the
 // static ./models.json, and nothing is sent until the user saves a provider
 // and asks for something. What is sent is the transcript's text, never the
 // media, except for cloud transcription, which the page announces first.
