@@ -37,15 +37,15 @@ export function parseLines(text: string, n: number): string[] | null {
   return arr as string[];
 }
 
-/** Segments as `[m:ss] text` lines, cut at `limit` characters. */
-export function timedLines(segments: TranscriptPiece[], limit = 300_000): string {
-  let out = "";
+/** Segments as `[m:ss] text` lines, all of them, in as many parts of about `limit` characters as it takes. */
+export function timedParts(segments: TranscriptPiece[], limit = 300_000): string[] {
+  const parts = [""];
   for (const s of segments) {
     const line = `[${clock(s.start)}] ${s.text.trim()}\n`;
-    if (out.length + line.length > limit) return `${out}[… truncated]\n`;
-    out += line;
+    if (parts.at(-1) && parts.at(-1)!.length + line.length > limit) parts.push("");
+    parts[parts.length - 1] += line;
   }
-  return out;
+  return parts;
 }
 
 /** Consecutive groups of at most `size` items. */

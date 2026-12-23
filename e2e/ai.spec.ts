@@ -79,3 +79,58 @@ test("an edit described by content is planned by the model, shown, then applied"
   expect(JSON.stringify(bodies[0]!.system)).toContain("video editing instruction");
   expect(JSON.stringify(bodies[0]!.messages)).toContain("Instruction: enlève le passage sur le prix");
 });
+
+/** The seeded transcript, `count` segments long, each of about a hundred characters. */
+const lengthen = (page: Page, id: string, count: number) =>
+  page.evaluate(
+    ({ id, count }) =>
+      new Promise<void>((done) => {
+        indexedDB.open("verbatim", 1).onsuccess = (e) => {
+          const t = (e.target as IDBOpenDBRequest).result.transaction("docs", "readwrite");
+          t.oncomplete = () => done();
+          const store = t.objectStore("docs");
+          store.get(id).onsuccess = (got) => {
+            const doc = (got.target as IDBRequest).result;
+            const segments = Array.from({ length: count }, (_, i) => ({ text: `Segment number ${i}. ${"word ".repeat(20)}`, start: i * 3, end: i * 3 + 3 }));
+            store.put({ ...doc, transcript: { ...doc.transcript, duration: count * 3, segments, words: [] } });
+          };
+        };
+      }),
+    { id, count },
+  );
+
+test("the summary and the chapters of a long recording cover it to the end", async ({ page }) => {
+  bodies.length = 0;
+  await page.route("https://api.anthropic.com/**", (route) => {
+    // Each part is answered with a chapter at its first time.
+    const text = JSON.stringify(route.request().postDataJSON().messages);
+    const start = /\[([\d:]+)\] Segment/.exec(text)?.[1] ?? "0:00";
+    return answer(JSON.stringify([{ start, title: `Chapter of ${start}` }]))(route);
+  });
+  await page.goto("./");
+  const id = await seedDoc(page);
+  await lengthen(page, id, 3300);
+  await setUpAnthropic(page);
+  await page.reload();
+  await page.goto(`./#/t/${id}`);
+  await page.getByRole("tab", { name: "AI" }).click();
+  await page.getByRole("button", { name: "Chapters", exact: true }).click();
+  await expect.poll(() => bodies.length).toBe(2);
+  const asked = () => JSON.stringify(bodies.map((b) => b.messages));
+  expect(asked()).toContain("Segment number 0.");
+  expect(asked()).toContain("Segment number 3299.");
+  await expect(page.locator(".chapter-head")).toHaveCount(2);
+  bodies.length = 0;
+  await page.getByRole("button", { name: "Summarize" }).click();
+  // Two parts, then the summary of both.
+  await expect.poll(() => bodies.length).toBe(3);
+  expect(asked()).toContain("Segment number 3299.");
+  expect(asked()).not.toContain("truncated");
+  // An edit is planned in one question: what it could not hold is said.
+  await page.route("https://api.anthropic.com/**", answer('{"edits":[{"op":"delete","span":"between","start":3,"end":6}],"note":"Cut the prices."}'));
+  await page.getByRole("tab", { name: "Edit" }).click();
+  await page.getByLabel("Say what to cut").fill("cut the part about pricing");
+  await page.getByRole("button", { name: "Plan" }).click();
+  await expect(page.locator(".proposal")).toContainText("Cut the prices.");
+  await expect(page.locator(".proposal")).toContainText("its end was not looked at");
+});

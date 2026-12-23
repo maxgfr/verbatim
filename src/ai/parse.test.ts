@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { batches, jsonArray, parseChapters, parseLines, timedLines } from "./parse.ts";
+import { batches, jsonArray, parseChapters, parseLines, timedParts } from "./parse.ts";
 
 test("finds the JSON array inside prose and fences", () => {
   expect(jsonArray('Here:\n```json\n["a", "b"]\n```')).toEqual(["a", "b"]);
@@ -22,7 +22,18 @@ test("lines must match the segment count", () => {
 });
 
 test("timed lines and batches", () => {
-  expect(timedLines([{ text: " Bonjour ", start: 65, end: 66 }])).toBe("[1:05] Bonjour\n");
-  expect(timedLines([{ text: "a".repeat(50), start: 0, end: 1 }], 10)).toContain("truncated");
+  expect(timedParts([{ text: " Bonjour ", start: 65, end: 66 }])).toEqual(["[1:05] Bonjour\n"]);
+  expect(timedParts([])).toEqual([""]);
   expect(batches([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+});
+
+test("a transcript too long for one question is asked about in parts, to its last word", () => {
+  const segments = Array.from({ length: 3000 }, (_, i) => ({ text: `${i} ${"x".repeat(100)}`, start: i * 3, end: i * 3 + 3 }));
+  const parts = timedParts(segments);
+  expect(parts.length).toBe(2);
+  expect(parts.every((p) => p.length <= 300_000)).toBe(true);
+  expect(parts.join("").trimEnd().split("\n").length).toBe(3000);
+  expect(parts[1]).toContain("] 2999 x");
+  // One segment longer than a part is still whole.
+  expect(timedParts([{ text: "a".repeat(50), start: 0, end: 1 }], 10)).toEqual([`[0:00] ${"a".repeat(50)}\n`]);
 });
