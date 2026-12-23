@@ -2,12 +2,13 @@ name: Release
 
 # Conventional-Commit releases once CI is green on main.
 #   release    semantic-release (feat → minor, fix → patch, ! → major): tag
-#              and GitHub release with notes; no commit is pushed back.
+#              and draft GitHub release with notes; no commit is pushed back.
 #   binaries   the `verbatim` CLI built at that tag on native runners
 #              (macOS arm64, Linux x64 and arm64), attested and attached to
 #              the release. No Intel macOS build: ONNX Runtime ships no
 #              prebuilt library for x86_64-apple-darwin.
-#   checksums  SHA256SUMS for the attached binaries.
+#   checksums  SHA256SUMS for the attached binaries, then the release is
+#              published as latest once every file is there.
 # maxgfr/homebrew-tap picks the binaries up from the release.
 
 on:
@@ -127,3 +128,17 @@ jobs:
           cat sums-*.txt | sort -k2 > SHA256SUMS
           cat SHA256SUMS
           gh release upload "$TAG" SHA256SUMS --clobber
+      # semantic-release left the release as a draft: "latest" is the previous version until this
+      # step. After a failed or cancelled build, "Re-run failed jobs" on this run finishes the
+      # release ("Re-run all jobs" does not: its tag exists, so semantic-release finds nothing to
+      # do). A version older than the current latest is published without taking its place.
+      - name: Publish the release once every file is there
+        run: |
+          uploaded=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')
+          for file in verbatim-{macos-arm64,linux-arm64,linux-x64} SHA256SUMS; do
+            grep -qxF -- "$file" <<< "$uploaded" || { echo "::error::$TAG is not complete: $file is missing"; exit 1; }
+          done
+          current=$(gh release view --json tagName --jq .tagName)
+          latest=false
+          [ "$(printf '%s\n' "$current" "$TAG" | sort -V | tail -n 1)" != "$TAG" ] || latest=true
+          gh release edit "$TAG" --draft=false --latest="$latest"

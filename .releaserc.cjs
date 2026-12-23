@@ -9,6 +9,7 @@ module.exports = {
     ["@semantic-release/release-notes-generator", { preset: "conventionalcommits" }],
     ["@semantic-release/exec", { successCmd: 'echo "published=true" >> "$GITHUB_OUTPUT" && echo "version=${nextRelease.version}" >> "$GITHUB_OUTPUT"' }],
     // A failed release shows in the Actions run; no tracking issue needed.
-    ["@semantic-release/github", { failComment: false, failTitle: false, successComment: false }],
+    // The release stays a draft until the release workflow has attached every file.
+    ["@semantic-release/github", { draftRelease: true, failComment: false, failTitle: false, successComment: false }],
   ],
 };

@@ -92,7 +92,7 @@ cargo run -p verbatim-cli -- --help
 | `src/` | The site (React 19, Bun build, no framework CSS); the speech models run in `src/worker.ts` |
 | `skills/verbatim` | The agent skill |
 
-Releases follow Conventional Commits: CI green on `main` → semantic-release tags and publishes, the CLI is built for macOS on Apple silicon and Linux (x64, arm64), attested and attached, and the Homebrew tap updates from the release.
+Releases follow Conventional Commits: CI green on `main` → semantic-release tags and drafts the release, the CLI is built for macOS on Apple silicon and Linux (x64, arm64), attested and attached, the release is published once every file is there, and the Homebrew tap updates from the release.
 
 ## License
 
