@@ -78,7 +78,7 @@ bigger), `--preset medium` (`ultrafast` … `veryslow`), `--audio-bitrate 192k`,
 | One file per chapter or part | `verbatim split all.mp4 --by-chapters -o parts/`, or `--at 1:30,4:00`; `--fast` copies |
 | Thumbnails | `verbatim frame all.mp4 --at 1:30 -o cover.jpg`, or `--by-chapters -o thumbs/`; `--width 1280` |
 | The sound's level | `verbatim loudness talk.mp4` measures; with `-o out.mp4` it brings it to `--target` (-14 LUFS by default) and copies the picture |
-| Transcripts of a whole folder | `verbatim transcribe "Day A" --lang fr -f srt -o subs/` |
+| Transcripts of a whole folder | `verbatim transcribe "Day A" --lang fr -f srt -o subs/`. Files that differ only by their extension keep it: `talk.mp4.srt`, `talk.wav.srt` |
 
 ## Scripts
 
@@ -88,6 +88,6 @@ verbatim cut talk.mp4 --cuts cuts.json -o clean.mp4 --json            # machine-
 ```
 
 Every command exits non-zero with a one-line `verbatim: …` message on failure (a bad range, an unknown
-segment, a cut that would leave nothing, an output that would overwrite the source); `--quiet` silences
+segment, a cut that would leave nothing, an output that would overwrite a file the command reads); `--quiet` silences
 progress. A cut list is `{"version":1,"duration":…,"delete":[[start,end],…]}` in seconds, the same format
 the site (maxgfr.github.io/verbatim) imports and exports.

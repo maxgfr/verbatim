@@ -19,10 +19,12 @@
 mod asr;
 mod media;
 mod mel;
+mod outputs;
 
 use anyhow::{Context, Result, bail};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use serde_json::json;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use verbatim_edl::{
     CutList, Edit, ExportDoc, Format, Piece, Range, Span, Transcript, format_clock, parse_range,
@@ -305,6 +307,16 @@ struct EditArgs {
     speech: SpeechArgs,
 }
 
+impl EditArgs {
+    /// Every file the edit reads.
+    fn sources<'a>(&'a self, media: &'a Path) -> Vec<&'a Path> {
+        std::iter::once(media)
+            .chain(self.transcript.as_deref())
+            .chain(self.cuts.iter().map(PathBuf::as_path))
+            .collect()
+    }
+}
+
 /// How a missing transcript is made.
 #[derive(Args, Clone, Default)]
 struct SpeechArgs {
@@ -440,36 +452,64 @@ fn formats(given: &[String], output: Option<&Path>) -> Result<Vec<Format>> {
     Ok(out)
 }
 
-fn write_exports(
-    doc: &ExportDoc,
+fn export_name(stem: &str, format: Format) -> String {
+    if format == Format::TxtTimed {
+        format!("{stem}.timed.txt")
+    } else {
+        format!("{stem}.{}", format.ext())
+    }
+}
+
+/// The file each format goes to: `output` itself, or named after `stem` in it. None for stdout.
+fn export_paths(
     formats: &[Format],
     output: Option<&Path>,
     stem: &str,
+) -> Option<Vec<(Format, PathBuf)>> {
+    let o = output.filter(|o| *o != Path::new("-"))?;
+    if let [one] = formats
+        && !o.is_dir()
+    {
+        return Some(vec![(*one, o.to_path_buf())]);
+    }
+    Some(
+        formats
+            .iter()
+            .map(|f| (*f, o.join(export_name(stem, *f))))
+            .collect(),
+    )
+}
+
+/// Refuse exports that would replace a file the command reads.
+fn check_exports(paths: Option<&Vec<(Format, PathBuf)>>, sources: &[&Path]) -> Result<()> {
+    // One at a time: a format asked for twice is written twice, to the same file.
+    for (_, path) in paths.into_iter().flatten() {
+        outputs::check(&[path], sources)?;
+    }
+    Ok(())
+}
+
+fn write_exports(
+    doc: &ExportDoc,
+    formats: &[Format],
+    paths: Option<&Vec<(Format, PathBuf)>>,
     quiet: bool,
 ) -> Result<()> {
-    match output.filter(|o| *o != Path::new("-")) {
-        None => {
-            for f in formats {
-                print!("{}", verbatim_edl::render(doc, *f));
-            }
+    let Some(paths) = paths else {
+        for f in formats {
+            print!("{}", verbatim_edl::render(doc, *f));
         }
-        Some(o) if formats.len() == 1 && !o.is_dir() => {
-            std::fs::write(o, verbatim_edl::render(doc, formats[0]))?;
-            note(quiet, format!("Wrote {}", o.display()));
-        }
-        Some(dir) => {
+        return Ok(());
+    };
+    for (f, path) in paths {
+        if paths.len() > 1
+            && let Some(dir) = path.parent()
+        {
             std::fs::create_dir_all(dir)?;
-            for f in formats {
-                let name = if *f == Format::TxtTimed {
-                    format!("{stem}.timed.txt")
-                } else {
-                    format!("{stem}.{}", f.ext())
-                };
-                let path = dir.join(name);
-                std::fs::write(&path, verbatim_edl::render(doc, *f))?;
-                note(quiet, format!("Wrote {}", path.display()));
-            }
         }
+        std::fs::write(path, verbatim_edl::render(doc, *f))
+            .with_context(|| format!("writing {}", path.display()))?;
+        note(quiet, format!("Wrote {}", path.display()));
     }
     Ok(())
 }
@@ -532,9 +572,22 @@ impl Input {
 
     /// Unique across folders: `Folder - file`.
     fn output_stem(&self) -> String {
+        self.in_group(self.stem())
+    }
+
+    /// The same with the file's extension, for files that differ only by it.
+    fn output_name(&self) -> String {
+        self.in_group(
+            self.path
+                .file_name()
+                .map_or_else(String::new, |s| s.to_string_lossy().into_owned()),
+        )
+    }
+
+    fn in_group(&self, name: String) -> String {
         match &self.group {
-            Some(g) => format!("{g} - {}", self.stem()),
-            None => self.stem(),
+            Some(g) => format!("{g} - {name}"),
+            None => name,
         }
     }
 
@@ -544,6 +597,40 @@ impl Input {
             None => self.stem(),
         }
     }
+}
+
+/// What to name each input's exports, so that no two write the same file: `talk.wav` beside
+/// `talk.mp4` keep their extension, and a name still taken is numbered. Case aside, as on macOS.
+fn output_stems(inputs: &[Input], formats: &[Format]) -> Vec<String> {
+    let files = |stem: &str| -> Vec<String> {
+        formats
+            .iter()
+            .map(|f| export_name(stem, *f).to_lowercase())
+            .collect()
+    };
+    let plain: Vec<Vec<String>> = inputs.iter().map(|i| files(&i.output_stem())).collect();
+    let mut taken: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(inputs.len());
+    for (i, input) in inputs.iter().enumerate() {
+        let shared = plain
+            .iter()
+            .enumerate()
+            .any(|(j, names)| j != i && names.iter().any(|n| plain[i].contains(n)));
+        let base = if shared {
+            input.output_name()
+        } else {
+            input.output_stem()
+        };
+        let mut stem = base.clone();
+        let mut n = 2;
+        while files(&stem).iter().any(|f| taken.contains(f)) {
+            stem = format!("{base} ({n})");
+            n += 1;
+        }
+        taken.extend(files(&stem));
+        out.push(stem);
+    }
+    out
 }
 
 /// Each folder replaced by the media inside it, in natural order. Files stay as given.
@@ -943,15 +1030,17 @@ fn run(cli: Cli) -> Result<()> {
                     Some(o) => std::fs::create_dir_all(o)?,
                 }
             }
-            for input in &inputs {
+            let paths: Vec<_> = output_stems(&inputs, &formats)
+                .iter()
+                .map(|stem| export_paths(&formats, output.as_deref(), stem))
+                .collect();
+            let sources: Vec<&Path> = inputs.iter().map(|i| i.path.as_path()).collect();
+            for p in &paths {
+                check_exports(p.as_ref(), &sources)?;
+            }
+            for (input, p) in inputs.iter().zip(&paths) {
                 let t = transcript_for(&input.path, None, no_cache, &speech, quiet)?;
-                write_exports(
-                    &doc_for(&input.path, t),
-                    &formats,
-                    output.as_deref(),
-                    &input.output_stem(),
-                    quiet,
-                )?;
+                write_exports(&doc_for(&input.path, t), &formats, p.as_ref(), quiet)?;
             }
             Ok(())
         }
@@ -1001,18 +1090,24 @@ fn run(cli: Cli) -> Result<()> {
             let stem = transcript
                 .file_stem()
                 .map_or_else(|| "transcript".into(), |s| s.to_string_lossy().into_owned());
-            write_exports(&doc, &formats, output.as_deref(), &stem, quiet)
+            let paths = export_paths(&formats, output.as_deref(), &stem);
+            check_exports(paths.as_ref(), &[&transcript])?;
+            write_exports(&doc, &formats, paths.as_ref(), quiet)
         }
         Command::Plan {
             media,
             edit,
             output,
         } => {
+            let output = output.filter(|o| o != Path::new("-"));
+            if let Some(o) = &output {
+                outputs::check(&[o], &edit.sources(&media))?;
+            }
             let probe = media::probe(&media)?;
             let p = plan(&media, &edit, probe.duration, quiet)?;
             note(quiet, describe(&p.cuts));
             let body = format!("{}\n", serde_json::to_string_pretty(&p.cuts)?);
-            match output.filter(|o| o != Path::new("-")) {
+            match output {
                 Some(o) => {
                     std::fs::write(&o, body).with_context(|| format!("writing {}", o.display()))
                 }
@@ -1032,6 +1127,15 @@ fn run(cli: Cli) -> Result<()> {
             dry_run,
             json,
         } => {
+            let srt = subtitles.then(|| output.with_extension("srt"));
+            if !dry_run {
+                let written: Vec<&Path> = [Some(&output), srt.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .map(PathBuf::as_path)
+                    .collect();
+                outputs::check(&written, &edit.sources(&media))?;
+            }
             let probe = media::probe(&media)?;
             let p = plan(&media, &edit, probe.duration, quiet)?;
             if !json || dry_run {
@@ -1058,9 +1162,6 @@ fn run(cli: Cli) -> Result<()> {
             if p.cuts.delete.is_empty() {
                 bail!("nothing to cut");
             }
-            if std::fs::canonicalize(&media).ok() == std::fs::canonicalize(&output).ok() {
-                bail!("the output would overwrite the source");
-            }
             media::render(
                 &media,
                 &output,
@@ -1070,7 +1171,7 @@ fn run(cli: Cli) -> Result<()> {
                 &encode_of(&encode),
                 quiet,
             )?;
-            if subtitles {
+            if let Some(srt) = srt {
                 let t = match p.transcript {
                     Some(ref t) => t.clone(),
                     None => transcript_for(
@@ -1082,7 +1183,6 @@ fn run(cli: Cli) -> Result<()> {
                     )?,
                 };
                 let doc = doc_for(&output, verbatim_edl::remap(&t, &p.cuts.delete));
-                let srt = output.with_extension("srt");
                 std::fs::write(&srt, verbatim_edl::render(&doc, Format::Srt))?;
                 note(quiet, format!("Wrote {}", srt.display()));
             }
@@ -1116,16 +1216,21 @@ fn run(cli: Cli) -> Result<()> {
                     inputs.len()
                 );
             }
-            let target = std::fs::canonicalize(&output).ok();
+            let srt = subtitles.then(|| output.with_extension("srt"));
+            let files: Vec<PathBuf> = inputs.iter().map(|i| i.path.clone()).collect();
+            let sources: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
+            let written: Vec<&Path> = [Some(&output), chapters_file.as_ref(), srt.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(PathBuf::as_path)
+                .collect();
+            outputs::check(&written, &sources)?;
             let mut chapters = Vec::with_capacity(inputs.len());
             let mut probes = Vec::with_capacity(inputs.len());
             let mut at = 0.0;
             let reference = media::stream_signature(&inputs[0].path)?;
             for (i, input) in inputs.iter().enumerate() {
                 let m = &input.path;
-                if target.is_some() && std::fs::canonicalize(m).ok() == target {
-                    bail!("the output would overwrite the source {}", m.display());
-                }
                 if !reencode && media::stream_signature(m)? != reference {
                     bail!(
                         "{} is not encoded like {}: add --reencode to encode them alike",
@@ -1145,7 +1250,6 @@ fn run(cli: Cli) -> Result<()> {
             }
             let lines = chapter_lines(&chapters);
             let warnings = youtube_problems(&chapters);
-            let files: Vec<PathBuf> = inputs.iter().map(|i| i.path.clone()).collect();
             if !dry_run {
                 if reencode {
                     media::concat_reencode(
@@ -1163,15 +1267,14 @@ fn run(cli: Cli) -> Result<()> {
                     std::fs::write(file, &lines)?;
                     note(quiet, format!("Wrote {}", file.display()));
                 }
-                if subtitles {
+                if let Some(srt) = &srt {
                     let mut parts = Vec::with_capacity(inputs.len());
                     for (input, chapter) in inputs.iter().zip(&chapters) {
                         let t = transcript_for(&input.path, None, false, &speech, quiet)?;
                         parts.push((t, chapter.start));
                     }
                     let doc = doc_for(&output, joined_transcript(&parts, at));
-                    let srt = output.with_extension("srt");
-                    std::fs::write(&srt, verbatim_edl::render(&doc, Format::Srt))?;
+                    std::fs::write(srt, verbatim_edl::render(&doc, Format::Srt))?;
                     note(quiet, format!("Wrote {}", srt.display()));
                 }
             }
@@ -1252,13 +1355,13 @@ fn run(cli: Cli) -> Result<()> {
                 output.join(format!("{:0width$} - {}.{ext}", i + 1, file_safe(&c.title)))
             };
             if !dry_run {
+                let outs: Vec<PathBuf> =
+                    pieces.iter().enumerate().map(|(i, c)| name(i, c)).collect();
+                let written: Vec<&Path> = outs.iter().map(PathBuf::as_path).collect();
+                outputs::check(&written, &[&file])?;
                 std::fs::create_dir_all(&output)?;
                 let enc = encode_of(&encode);
-                for (i, c) in pieces.iter().enumerate() {
-                    let out = name(i, c);
-                    if std::fs::canonicalize(&file).ok() == std::fs::canonicalize(&out).ok() {
-                        bail!("the output would overwrite the source");
-                    }
+                for (c, out) in pieces.iter().zip(&outs) {
                     // A copy snaps back to the keyframe before the cut, and a chapter's own first
                     // keyframe sits just after its start (the decoder's delay): from exactly
                     // the start, the piece would open on the end of the previous chapter.
@@ -1269,7 +1372,7 @@ fn run(cli: Cli) -> Result<()> {
                     };
                     media::render(
                         &file,
-                        &out,
+                        out,
                         &[Range::new(start, c.end)],
                         &probe,
                         fast,
@@ -1344,16 +1447,24 @@ fn run(cli: Cli) -> Result<()> {
                 );
             }
             let single = shots.len() == 1 && output.extension().is_some() && !output.is_dir();
+            let outs: Vec<PathBuf> = shots
+                .iter()
+                .map(|(_, name)| {
+                    if single {
+                        output.clone()
+                    } else {
+                        output.join(name)
+                    }
+                })
+                .collect();
+            for out in &outs {
+                outputs::check(&[out], &[&file])?;
+            }
             if !single {
                 std::fs::create_dir_all(&output)?;
             }
-            for (t, name) in &shots {
-                let out = if single {
-                    output.clone()
-                } else {
-                    output.join(name)
-                };
-                media::frame(&file, *t, &out, width)?;
+            for ((t, _), out) in shots.iter().zip(&outs) {
+                media::frame(&file, *t, out, width)?;
                 note(quiet, format!("Wrote {}", out.display()));
             }
             Ok(())
@@ -1365,11 +1476,11 @@ fn run(cli: Cli) -> Result<()> {
             audio_bitrate,
             json,
         } => {
+            if let Some(out) = &output {
+                outputs::check(&[out], &[&file])?;
+            }
             let measured = media::measure_loudness(&file, target)?;
             if let Some(out) = &output {
-                if std::fs::canonicalize(&file).ok() == std::fs::canonicalize(out).ok() {
-                    bail!("the output would overwrite the source");
-                }
                 media::normalize_loudness(&file, &measured, target, out, &audio_bitrate, quiet)?;
                 note(quiet, format!("Wrote {}", out.display()));
             }
@@ -1478,6 +1589,44 @@ mod tests {
         assert_eq!(natural_cmp("clip 2", "clip 10"), Less);
         assert_eq!(natural_cmp("Clip 02", "clip 2"), Equal);
         assert_eq!(natural_cmp("a", "ab"), Less);
+    }
+
+    #[test]
+    fn exports_of_several_files_never_share_a_name() {
+        let input = |path: &str, group: Option<&str>| Input {
+            path: path.into(),
+            group: group.map(Into::into),
+        };
+        // Alone, a file keeps the short name.
+        assert_eq!(
+            output_stems(
+                &[
+                    input("d/a.mp4", Some("d")),
+                    input("d/talk.mp4", Some("d")),
+                    input("d/Talk.wav", Some("d"))
+                ],
+                &[Format::Srt]
+            ),
+            ["d - a", "d - talk.mp4", "d - Talk.wav"]
+        );
+        // The same name in two places, or in two folders of the same name.
+        assert_eq!(
+            output_stems(
+                &[input("a/talk.mp4", None), input("b/talk.mp4", None)],
+                &[Format::Srt]
+            ),
+            ["talk.mp4", "talk.mp4 (2)"]
+        );
+        // `talk.timed.txt` twice: a file's name, another's timed text.
+        let both = [Format::Txt, Format::TxtTimed];
+        let names: Vec<String> = output_stems(
+            &[input("talk.mp4", None), input("talk.timed.mp4", None)],
+            &both,
+        )
+        .iter()
+        .flat_map(|s| both.map(|f| export_name(s, f)))
+        .collect();
+        assert_eq!(names.iter().collect::<HashSet<_>>().len(), 4, "{names:?}");
     }
 
     #[test]

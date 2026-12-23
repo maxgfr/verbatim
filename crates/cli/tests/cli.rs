@@ -775,3 +775,175 @@ fn completions_list_the_commands() {
     assert!(run.status.success(), "{run:?}");
     assert!(String::from_utf8_lossy(&run.stdout).contains("concat"));
 }
+
+/// A copy of the clip in `dir`, with its transcript in the cache at `dir/home`: no speech model.
+fn transcribed(dir: &std::path::Path, name: &str) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let file = dir.join(name);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::copy(fixture("talk.mp4"), &file).unwrap();
+    let meta = std::fs::metadata(&file).unwrap();
+    let mtime = meta
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // As `asr::cache_path` makes it.
+    let key = hex::encode(Sha256::digest(format!(
+        "{}\n{}\n{mtime}\nparakeet-tdt-0.6b-v3-int8",
+        std::fs::canonicalize(&file).unwrap().display(),
+        meta.len()
+    )));
+    let doc: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(fixture("talk.json")).unwrap()).unwrap();
+    let mut transcript = doc["transcript"].clone();
+    transcript["segments"][0]["text"] = name.into();
+    let cache = dir.join("home/transcripts");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join(format!("{}.json", &key[..24])),
+        transcript.to_string(),
+    )
+    .unwrap();
+    file
+}
+
+#[test]
+fn no_command_writes_over_a_file_it_reads() {
+    if !has_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let media = transcribed(dir.path(), "talk.mp4");
+    let original = std::fs::read(&media).unwrap();
+    let json = dir.path().join("talk.json");
+    std::fs::copy(fixture("talk.json"), &json).unwrap();
+    let transcript = std::fs::read(&json).unwrap();
+    let cuts = dir.path().join("cuts.json");
+    std::fs::write(&cuts, r#"{"version":1,"duration":14,"delete":[[1,2]]}"#).unwrap();
+    // The recording under another path: a link to it, and a second name for it.
+    let link = dir.path().join("link.mp4");
+    let twin = dir.path().join("twin.mp4");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&media, &link).unwrap();
+    #[cfg(not(unix))]
+    std::fs::copy(&media, &link).unwrap();
+    std::fs::hard_link(&media, &twin).unwrap();
+    let (media, link, twin) = (text(&media), text(&link), text(&twin));
+    let (json, cuts, folder) = (text(&json), text(&cuts), text(dir.path()));
+    let run = |args: &[&str]| {
+        bin()
+            .args(args)
+            .arg("-q")
+            .env("VERBATIM_HOME", dir.path().join("home"))
+            .output()
+            .unwrap()
+    };
+    let mut commands: Vec<Vec<&str>> = vec![
+        vec!["plan", &media, "--cuts", &cuts, "-o", &cuts],
+        vec![
+            "plan",
+            &media,
+            "--fillers",
+            "--transcript",
+            &json,
+            "-o",
+            &json,
+        ],
+        vec!["export", &json, "-f", "json", "-o", &json],
+        vec!["export", &json, "-f", "json", "-o", &folder],
+        vec![
+            "concat",
+            &media,
+            &media,
+            "-o",
+            "never.mp4",
+            "--chapters",
+            &media,
+        ],
+    ];
+    let outs: Vec<&str> = if cfg!(unix) {
+        vec![&media, &link, &twin]
+    } else {
+        vec![&media]
+    };
+    for out in outs {
+        commands.extend([
+            vec!["plan", &media, "--delete-first", "1", "-o", out],
+            vec!["transcribe", &media, "-o", out],
+            vec!["transcribe", &media, "-f", "srt", "-o", out],
+            vec!["cut", &media, "--delete", "1-2", "-o", out],
+            vec!["concat", &media, &media, "-o", out],
+            vec!["frame", &media, "--at", "1", "-o", out],
+            vec!["loudness", &media, "-o", out],
+        ]);
+    }
+    for args in commands {
+        let message = err(run(&args));
+        assert!(
+            message.contains("would overwrite the source"),
+            "{args:?}: {message}"
+        );
+        assert!(
+            std::fs::read(&media).unwrap() == original,
+            "{args:?} replaced the recording"
+        );
+        assert!(
+            std::fs::read(&json).unwrap() == transcript,
+            "{args:?} replaced the transcript"
+        );
+        assert!(
+            std::fs::read_to_string(&cuts).unwrap().contains("[[1,2]]"),
+            "{args:?} replaced the cut list"
+        );
+    }
+    // A piece named like the source, in its own folder: refused before any piece is written.
+    let part = dir.path().join("02 - Part 2.mp4");
+    std::fs::copy(fixture("talk.mp4"), &part).unwrap();
+    let message = err(run(&["split", &text(&part), "--at", "5", "-o", &folder]));
+    assert!(message.contains("would overwrite the source"), "{message}");
+    assert!(!dir.path().join("01 - Part 1.mp4").exists());
+    assert!(std::fs::read(&part).unwrap() == original);
+    // Two results in one file.
+    let out = text(&dir.path().join("all.mp4"));
+    let message = err(run(&[
+        "concat",
+        &media,
+        &media,
+        "-o",
+        &out,
+        "--chapters",
+        &out,
+    ]));
+    assert!(message.contains("two results"), "{message}");
+}
+
+#[test]
+fn files_of_the_same_name_keep_their_own_transcripts() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["day/talk.mp4", "day/talk.wav", "day/end.mp4"] {
+        transcribed(dir.path(), name);
+    }
+    let out = dir.path().join("subs");
+    let run = bin()
+        .args(["transcribe", "-q", "-f", "srt,vtt"])
+        .arg(dir.path().join("day"))
+        .arg("-o")
+        .arg(&out)
+        .env("VERBATIM_HOME", dir.path().join("home"))
+        .output()
+        .unwrap();
+    assert!(run.status.success(), "{run:?}");
+    for (file, source) in [
+        ("day - end.srt", "day/end.mp4"),
+        ("day - talk.mp4.srt", "day/talk.mp4"),
+        ("day - talk.wav.srt", "day/talk.wav"),
+        ("day - talk.wav.vtt", "day/talk.wav"),
+    ] {
+        let written =
+            std::fs::read_to_string(out.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        assert!(written.contains(source), "{file}: {written}");
+    }
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 6);
+}
