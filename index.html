@@ -8,15 +8,29 @@
     />
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>verbatim: transcribe and edit video in your browser</title>
-    <meta name="description" content="Transcribe video and audio on your device with Parakeet or Whisper, read along, correct, cut by words or plain-language instructions, and export TXT, SRT, VTT, Markdown or the edited video. Nothing is uploaded unless you choose your own AI provider." />
-    <meta name="color-scheme" content="light dark" />
+    <title>verbatim: transcribe video and audio to text in your browser</title>
+    <meta name="description" content="Turn a video or audio file into text timed to the word, on your own device. Correct it, cut the video by its words, then export subtitles, text or the edited file." />
     <link rel="canonical" href="https://verbatim.maxgfr.fr/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="verbatim" />
+    <meta property="og:title" content="verbatim: transcribe video and audio to text in your browser" />
+    <meta property="og:description" content="Turn a video or audio file into text timed to the word, on your own device. Correct it, cut the video by its words, then export subtitles, text or the edited file." />
+    <meta property="og:url" content="https://verbatim.maxgfr.fr/" />
+    <meta property="og:image" content="https://verbatim.maxgfr.fr/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:locale" content="en_US" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"verbatim","url":"https://verbatim.maxgfr.fr/","description":"Turn a video or audio file into text timed to the word, on your own device. Correct it, cut the video by its words, then export subtitles, text or the edited file.","image":"https://verbatim.maxgfr.fr/og.png","applicationCategory":"MultimediaApplication","operatingSystem":"Any","inLanguage":["en","fr"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/verbatim","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+    <meta name="color-scheme" content="light dark" />
     <link rel="stylesheet" href="./src/styles.css" />
   </head>
   <body>
     <div id="root"></div>
-    <noscript>verbatim runs entirely in your browser and needs JavaScript and WebAssembly.</noscript>
+    <noscript>
+      <h1>Transcribe video and audio in your browser</h1>
+      <p>verbatim turns a recording into text on your own device. It needs JavaScript and WebAssembly. <a href="./about/">Read about verbatim</a>.</p>
+    </noscript>
     <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>

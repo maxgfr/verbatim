@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>About verbatim, speech to text without sending your file</title>
+<meta name="description" content="How verbatim transcribes a recording on your device, what it downloads, how to correct and cut by the words, which languages it knows and where your data goes.">
+<link rel="canonical" href="https://verbatim.maxgfr.fr/about/">
+<link rel="alternate" hreflang="en" href="https://verbatim.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://verbatim.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://verbatim.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="verbatim">
+<meta property="og:title" content="About verbatim, speech to text without sending your file">
+<meta property="og:description" content="How verbatim transcribes a recording on your device, what it downloads, how to correct and cut by the words, which languages it knows and where your data goes.">
+<meta property="og:url" content="https://verbatim.maxgfr.fr/about/">
+<meta property="og:image" content="https://verbatim.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"verbatim","url":"https://verbatim.maxgfr.fr/","description":"How verbatim transcribes a recording on your device, what it downloads, how to correct and cut by the words, which languages it knows and where your data goes.","image":"https://verbatim.maxgfr.fr/og.png","applicationCategory":"MultimediaApplication","operatingSystem":"Any","inLanguage":["en","fr"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/verbatim","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../icon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#2347c5;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#2347c5 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../icon.svg" alt="" width="40" height="40"><a class="name" href="../">verbatim</a><a class="lang" hreflang="fr" lang="fr" href="fr/">En français</a></header>
+<main>
+<h1>Get the text of a recording without sending it to anyone</h1>
+<p>Drop a video or an audio file on the page and verbatim writes down what is said, with the time of every word. The speech model runs on your own computer, inside the browser tab. No account is needed.</p>
+<p>It is useful for an interview, a meeting, a lecture or a podcast, and above all when the recording is confidential or simply not yours to upload.</p>
+<p><a class="open" href="../">Open verbatim</a></p>
+<h2>How it goes</h2>
+<p>Choose the spoken language if you know it, then drop the file. MP4, MOV, WebM, MKV, MP3, M4A, WAV, OGG and FLAC are accepted, and several files wait their turn in a queue.</p>
+<p>The first time, a speech model is downloaded: from 80 MB to 670 MB depending on the one used, and the page tells you the size beforehand. It stays in the browser for the next files, so verbatim then works offline.</p>
+<p>The text opens next to the video. Click a word to hear it, search, and correct a sentence where the model got it wrong.</p>
+<h2>Cutting the video by its text</h2>
+<p>Select some words and press Delete: the matching part of the video is cut. You can also remove hesitations, or every pause longer than a duration you set. The preview plays without the cuts, and nothing is final until you export.</p>
+<ul>
+<li>Text, with or without times, Markdown, JSON or CSV.</li>
+<li>SRT and VTT subtitles, for the original or for the edited video.</li>
+<li>The edited video or sound, as MP4 or M4A, made on your device.</li>
+</ul>
+<h2>What an AI provider adds, if you want one</h2>
+<p>With your own key, or a model running on your machine, verbatim can write a summary and chapters, translate, clean up the text, or cut from a sentence such as &quot;remove the part about pricing&quot;. In that case the text of the transcript goes to that provider.</p>
+<p>You may also choose your provider to transcribe. This is the only case where the recording itself is sent, and the page asks you for each file.</p>
+<h2>Limits worth knowing</h2>
+<ul>
+<li>The picker offers 25 European languages, English and French included. Others are not supported by the page.</li>
+<li>Speed depends on your machine. A computer with a recent graphics chip is far more comfortable than a phone.</li>
+<li>A model makes mistakes, mostly on names, accents and people talking over each other. It does not say who is speaking.</li>
+<li>Transcripts are kept in this browser, but your media is never stored. To play or cut an old one, open its file again.</li>
+</ul>
+<h2>Questions</h2>
+<h3>Is my recording uploaded?</h3>
+<p>No, unless you pick your AI provider as the engine and say yes for that file. The page can only reach the site that hosts the speech models and the AI services listed in its privacy page.</p>
+<h3>How long can the file be?</h3>
+<p>There is no fixed limit. A long recording takes more time and more memory, so close other heavy tabs, or use the command line tool.</p>
+<h3>The text came out in the wrong language. Why?</h3>
+<p>The Parakeet model guesses the language by itself. Set the spoken language and start again.</p>
+<h3>Is there a version for scripts?</h3>
+<p>Yes, a command line tool for macOS on Apple silicon and for Linux. It transcribes and cuts with the same speech models and ffmpeg.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/verbatim">Source code on GitHub</a>. Made by <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Other apps: <a href="https://takeone.maxgfr.fr/">takeone</a>, <a href="https://siphon.maxgfr.fr/">siphon</a>, <a href="https://murmur.maxgfr.fr/">murmur</a>, <a href="https://stepcast.maxgfr.fr/">stepcast</a>.</p>
+</footer>
+</body>
+</html>

@@ -11,6 +11,10 @@ const dist = process.argv[2] ?? "dist";
 // The worker's lazy transformers.js chunk (Whisper).
 const TRANSFORMERS = /^assets\/w-transformers[\w.-]*\.js$/;
 
+const ABOUT = /^about\/(?:fr\/)?index\.html$/;
+// The pages that carry a description for search engines.
+const DESCRIBED = /^(?:about\/(?:fr\/)?)?index\.html$/;
+
 // Hosts that may appear as inert strings, each with the reason it is safe,
 // and the files they may appear in when that is narrower than every file.
 const ALLOWED_HOSTS: [string, string, RegExp?][] = [
@@ -19,6 +23,9 @@ const ALLOWED_HOSTS: [string, string, RegExp?][] = [
   ["verbatim.maxgfr.fr", "the site's own address: its <link rel=canonical> and the Ollama setting to copy"],
   ["maxgfr.github.io", "the site's old address: move.html opens it to copy the data left there, when the user asks", /^move\.html$/],
   ["github.com", "the 'Source' links: anchors the user chooses to follow, not requests"],
+  ["schema.org", "the vocabulary named by the JSON-LD that describes the site to search engines: data, never requested", DESCRIBED],
+  ["maxgfr.fr", "the author's site: named in the same JSON-LD, linked from the about pages", DESCRIBED],
+  ...["takeone", "siphon", "murmur", "stepcast"].map((app): [string, string, RegExp] => [`${app}.maxgfr.fr`, "a link to another app of the author, at the foot of the about pages", ABOUT]),
   ["json-schema.org", "JSON Schema identifiers inside the AI SDK, never requested"],
   // The user's own AI provider: called only after the user saves a provider on the AI page and asks for
   // something; index.html's connect-src lists exactly these, and models.json carries their base URLs.

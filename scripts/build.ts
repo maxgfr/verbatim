@@ -93,11 +93,13 @@ async function* walk(dir: string): AsyncGenerator<string> {
   }
 }
 
+// Read by visitors and search engines, never by the app: published, but left out of the offline manifest.
+const NOT_APP = /^(?:about\/|(?:robots\.txt|sitemap\.xml|og\.png)$)/;
 const files: string[] = [];
 const hash = createHash("sha256");
 for await (const p of walk(dist)) {
   const rel = relative(dist, p);
-  if (rel === ".nojekyll") continue;
+  if (rel === ".nojekyll" || NOT_APP.test(rel)) continue;
   files.push(rel);
   hash.update(rel).update(new Uint8Array(await Bun.file(p).arrayBuffer()));
 }

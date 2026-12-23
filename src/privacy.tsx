@@ -1,7 +1,7 @@
 import { useLang } from "./i18n.ts";
 
 export function Privacy() {
-  const { t } = useLang();
+  const { t, lang } = useLang();
   return (
     <article className="page prose">
       <h1>{t("What stays here", "Ce qui reste ici")}</h1>
@@ -15,7 +15,7 @@ export function Privacy() {
       <p>{t("Nothing else: no account, no analytics, no tracking. The page's Content Security Policy only allows these destinations, and the build fails if the code mentions any other.", "Rien d'autre : pas de compte, pas de mesure d'audience, pas de pistage. La politique de sécurité du contenu de la page n'autorise que ces destinations, et la compilation échoue si le code en mentionne une autre.")}</p>
       <p>{t("Your API key is encrypted in this browser under a key the page itself cannot read out.", "Votre clé d'API est chiffrée dans ce navigateur sous une clé que la page elle-même ne peut pas extraire.")}</p>
       <p>
-        <a href="https://github.com/maxgfr/verbatim">{t("Source code", "Code source")}</a>
+        <a href="https://github.com/maxgfr/verbatim">{t("Source code", "Code source")}</a> · <a href={lang === "fr" ? "./about/fr/" : "./about/"}>{t("About verbatim", "À propos de verbatim")}</a>
       </p>
     </article>
   );

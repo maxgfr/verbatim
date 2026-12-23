@@ -21,3 +21,12 @@ test("flags unknown hosts and literal network calls", async () => {
   expect(r.err).toContain("tracker.example");
   expect((await check({ "a.js": 'fetch("https://github.com/x")' })).err).toContain("network call to a literal URL");
 });
+
+test("lets the pages describe the site to search engines, and only them", async () => {
+  const read = (path: string) => Bun.file(new URL(`../${path}`, import.meta.url)).text();
+  const home = await read("index.html");
+  for (const tag of [/<title>/g, /name="description"/g, /rel="canonical"/g, /"og:title"/g]) expect(home.match(tag)).toHaveLength(1);
+  const pages = { "index.html": home, "about/index.html": await read("public/about/index.html"), "about/fr/index.html": await read("public/about/fr/index.html") };
+  expect(await check(pages)).toEqual({ code: 0, err: "" });
+  expect((await check({ "a.js": 'const x = "https://schema.org"' })).code).toBe(1);
+});

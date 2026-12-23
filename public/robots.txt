@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://verbatim.maxgfr.fr/sitemap.xml

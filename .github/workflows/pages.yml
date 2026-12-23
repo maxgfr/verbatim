@@ -41,6 +41,8 @@ jobs:
           subject-path: |
             site/index.html
             site/move.html
+            site/about/index.html
+            site/about/fr/index.html
             site/sw.js
             site/worker.js
             site/assets/*
