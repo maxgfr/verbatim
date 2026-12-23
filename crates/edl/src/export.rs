@@ -113,13 +113,14 @@ fn stamp(seconds: f64, sep: char) -> String {
     )
 }
 
-/// A cue lasts at least 0.2 s, or players skip it, unless the next one starts before that.
+/// A cue lasts at least 0.2 s, or players skip it, and ends when the next one starts: two at once
+/// pile up on the picture.
 fn cue_end(s: &Piece, next: Option<&Piece>) -> f64 {
-    let least = match next {
-        Some(n) if n.start > s.start => n.start.min(s.start + 0.2),
-        _ => s.start + 0.2,
-    };
-    s.end.max(least)
+    let end = s.end.max(s.start + 0.2);
+    match next {
+        Some(n) if n.start > s.start => end.min(n.start),
+        _ => end,
+    }
 }
 
 /// Paragraphs: segments joined until a pause of two seconds or more.
@@ -357,6 +358,23 @@ mod tests {
         // Plain text has no use for the break.
         assert!(render(&d, Format::Txt).starts_with("Moins de <10 & plus de >5 "));
         assert_eq!(render(&d, Format::TxtTimed).lines().count(), 3);
+    }
+
+    #[test]
+    fn a_subtitle_ends_when_the_next_one_starts() {
+        let mut d = doc();
+        // The second one starts while the first is still said.
+        d.transcript.segments[0].end = 2.0;
+        d.transcript.segments[2].start = 1.0;
+        d.transcript.segments[2].end = 3.0;
+        let srt = render(&d, Format::Srt);
+        assert!(
+            srt.contains("00:00:00,000 --> 00:00:01,000\nBonjour."),
+            "{srt}"
+        );
+        assert!(srt.contains("00:00:01,000 --> 00:00:03,000\n"), "{srt}");
+        let vtt = render(&d, Format::Vtt);
+        assert!(vtt.contains("00:00:00.000 --> 00:00:01.000\n"), "{vtt}");
     }
 
     #[test]
