@@ -8,7 +8,7 @@ web
 
 ## Stack
 
-Bun build (no bundler framework), React 19, TypeScript, plain CSS. Static site on GitHub Pages at `maxgfr.github.io/verbatim/`. Chosen in the approved plan, following the sibling app pixvault.
+Bun build (no bundler framework), React 19, TypeScript, plain CSS. Static site on GitHub Pages at `verbatim.maxgfr.fr`. Chosen in the approved plan, following the sibling app pixvault.
 
 ## Users
 

@@ -113,7 +113,7 @@ test("the app opens offline once visited", async ({ page, context }) => {
 });
 
 test("the service worker never serves what another site of the origin cached", async ({ page }) => {
-  // maxgfr.github.io is shared by every project page: any of them can write a cache named as it likes.
+  // An origin can be shared (as on github.io): any site on it can write a cache named as it likes.
   await page.goto("./");
   await page.evaluate(() => navigator.serviceWorker.ready);
   await page.reload();
@@ -128,7 +128,7 @@ test("the service worker never serves what another site of the origin cached", a
 });
 
 test("when another site of the origin has filled the storage, edits and settings say they will not last", async ({ page }) => {
-  // maxgfr.github.io is shared by every project page: their writes count against one quota.
+  // An origin can be shared (as on github.io): every site's writes count against one quota.
   await openSeeded(page);
   await page.evaluate(() => {
     const full = () => {

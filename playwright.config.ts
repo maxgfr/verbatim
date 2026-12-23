@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 // VERBATIM_URL runs the suite against a deployed site instead of a local build.
 const remote = process.env.VERBATIM_URL;
-export const baseURL = remote ?? "http://localhost:4317/verbatim/";
+export const baseURL = remote ?? "http://localhost:4317/";
 
 export default defineConfig({
   testDir: "e2e",
@@ -18,7 +18,7 @@ export default defineConfig({
     ? undefined
     : {
         command: "bun scripts/build.ts --serve",
-        url: "http://localhost:4317/verbatim/",
+        url: "http://localhost:4317/",
         reuseExistingServer: !process.env.CI,
         timeout: 180_000,
       },

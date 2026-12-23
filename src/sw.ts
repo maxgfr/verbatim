@@ -50,6 +50,8 @@ sw.addEventListener("fetch", (event: FetchEvent) => {
   const req = event.request;
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
+  // The page that copies the data from the site's old address: the network's, never the app shell.
+  if (url.href.split(/[?#]/)[0] === abs("./move.html")) return;
   // Navigations always get the app shell: routing lives in the hash.
   const key = req.mode === "navigate" ? abs("./") : url.origin + url.pathname;
   event.respondWith(
@@ -67,8 +69,8 @@ sw.addEventListener("fetch", (event: FetchEvent) => {
 
 /**
  * A file from verbatim's other caches only. Never `caches.match()`: it searches every cache of the
- * origin, and maxgfr.github.io is shared by other sites, which could plant a response for our
- * URLs in a cache of their own.
+ * origin, and wherever the origin is shared with other sites (as on github.io), they could plant a
+ * response for our URLs in a cache of their own.
  */
 async function previousMatch(key: string): Promise<Response | undefined> {
   for (const name of await caches.keys()) {

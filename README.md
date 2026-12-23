@@ -2,7 +2,7 @@
 
 **Transcribe and edit video and audio on your own device.** Drop a file, get a transcript timed to the word, read it along the media, correct it, cut by time, by words or in plain language, and take away text, subtitles or the edited video. Nothing is uploaded, unless you ask your own AI provider to transcribe.
 
-→ [maxgfr.github.io/verbatim](https://maxgfr.github.io/verbatim/) · works offline · English and French · CLI: `brew install maxgfr/tap/verbatim`
+→ [verbatim.maxgfr.fr](https://verbatim.maxgfr.fr/) · works offline · English and French · CLI: `brew install maxgfr/tap/verbatim`
 
 [![CI](https://github.com/maxgfr/verbatim/actions/workflows/ci.yml/badge.svg)](https://github.com/maxgfr/verbatim/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/maxgfr/verbatim)](https://github.com/maxgfr/verbatim/releases)
@@ -77,7 +77,7 @@ The media is decoded and transcribed in the page, or on your machine with the CL
 
 ```bash
 bun install
-bun run dev          # builds the Rust engine to WebAssembly, then serves http://localhost:4317/verbatim/
+bun run dev          # builds the Rust engine to WebAssembly, then serves http://localhost:4317/
 bun run test         # TypeScript tests (with the real WebAssembly engine)
 bun run e2e          # Playwright: cut, render, export, no request elsewhere
 cargo test --workspace

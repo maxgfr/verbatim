@@ -129,9 +129,9 @@ if (channel) channel.onmessage = (e: MessageEvent<string>) => void refresh(e.dat
 // A tab still on an earlier version of the page writes without saying so: look again on coming back.
 if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => void (document.visibilityState === "visible" && refresh()));
 
-// The origin (maxgfr.github.io) is shared by every project page, and so is its
-// quota: when another site has filled it, a write fails. The document stays in
-// memory and `useUnsaved` says it will not survive a reload.
+// The quota belongs to the origin, and to every site on it wherever the origin
+// is shared (as on github.io): when it is full, a write fails. The document
+// stays in memory and `useUnsaved` says it will not survive a reload.
 const failed = new Set<string>();
 let unsaved = false;
 const track = (id: string, ok: boolean) => {

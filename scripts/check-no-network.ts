@@ -16,7 +16,8 @@ const TRANSFORMERS = /^assets\/w-transformers[\w.-]*\.js$/;
 const ALLOWED_HOSTS: [string, string, RegExp?][] = [
   ["react.dev", "React's minified-error decoder URL inside thrown Error messages"],
   ["www.w3.org", "SVG/XHTML namespace URIs, never dereferenced"],
-  ["maxgfr.github.io", "the site's own canonical address in a <link rel=canonical>"],
+  ["verbatim.maxgfr.fr", "the site's own address: its <link rel=canonical> and the Ollama setting to copy"],
+  ["maxgfr.github.io", "the site's old address: move.html opens it to copy the data left there, when the user asks", /^move\.html$/],
   ["github.com", "the 'Source' links: anchors the user chooses to follow, not requests"],
   ["json-schema.org", "JSON Schema identifiers inside the AI SDK, never requested"],
   // The user's own AI provider: called only after the user saves a provider on the AI page and asks for

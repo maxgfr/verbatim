@@ -1,7 +1,7 @@
 // Build the site into dist/: bundle the app, the speech worker and the
 // service worker, copy the cut engine's wasm and ONNX Runtime's, and write
-// the offline manifest. `--serve` then serves dist/ under /verbatim/ like
-// GitHub Pages does. Run `bun run build:wasm` first (`bun run build` does).
+// the offline manifest. `--serve` then serves dist/ at the root, like the
+// site's own domain does. Run `bun run build:wasm` first (`bun run build` does).
 import { createHash } from "node:crypto";
 import { cp, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
@@ -9,7 +9,7 @@ import { dirname, join, relative } from "node:path";
 const root = new URL("../", import.meta.url).pathname;
 const dist = `${root}dist`;
 const serve = process.argv.includes("--serve");
-const BASE = "/verbatim/";
+const BASE = "/";
 
 await rm(dist, { recursive: true, force: true });
 
@@ -133,7 +133,8 @@ for (const f of files) {
   if (f.startsWith("ort/") || (f.startsWith("assets/") && f.endsWith(".js") && (await optional(f)))) lazy.push(f);
 }
 // Speech models are not the site's: llm-connect and transformers.js keep them in their own caches.
-const precache = ["./", ...files.filter((f) => f !== "index.html" && !lazy.includes(f))];
+// move.html is opened once, online, to copy the data left at the site's old address: never cached.
+const precache = ["./", ...files.filter((f) => f !== "index.html" && f !== "move.html" && !lazy.includes(f))];
 const manifest = { version: hash.digest("hex").slice(0, 16), precache, lazy };
 
 check(

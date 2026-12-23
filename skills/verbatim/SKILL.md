@@ -90,4 +90,4 @@ verbatim cut talk.mp4 --cuts cuts.json -o clean.mp4 --json            # machine-
 Every command exits non-zero with a one-line `verbatim: …` message on failure (a bad range, an unknown
 segment, a cut that would leave nothing, an output that would overwrite a file the command reads); `--quiet` silences
 progress. A cut list is `{"version":1,"duration":…,"delete":[[start,end],…]}` in seconds, the same format
-the site (maxgfr.github.io/verbatim) imports and exports.
+the site (https://verbatim.maxgfr.fr/) imports and exports.

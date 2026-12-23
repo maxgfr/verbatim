@@ -1,6 +1,7 @@
-// localStorage belongs to the origin, and maxgfr.github.io is shared by every
-// project page: another site filling the quota makes our writes throw. Small
-// preferences go through here so neither a read nor a write can break a screen.
+// localStorage can refuse a write (full, or blocked by the browser), and it
+// belongs to the origin: wherever that is shared (as on github.io), another
+// site can fill the quota too. Small preferences go through here so neither a
+// read nor a write can break a screen.
 
 export function readLocal(key: string): string | null {
   try {

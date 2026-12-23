@@ -54,7 +54,7 @@ export function AiPage() {
               <span>{t("Model", "Modèle")}</span>
               <input type="text" spellCheck={false} value={s.draft.customModel} onChange={(e) => llm.setCustomModel(e.currentTarget.value)} />
             </label>
-            <p className="note">{t("Ollama must allow this site: OLLAMA_ORIGINS=https://maxgfr.github.io ollama serve", "Ollama doit autoriser ce site : OLLAMA_ORIGINS=https://maxgfr.github.io ollama serve")}</p>
+            <p className="note">{t("Ollama must allow this site: OLLAMA_ORIGINS=https://verbatim.maxgfr.fr ollama serve", "Ollama doit autoriser ce site : OLLAMA_ORIGINS=https://verbatim.maxgfr.fr ollama serve")}</p>
           </>
         ) : (
           <>
