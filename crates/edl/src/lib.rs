@@ -20,7 +20,7 @@ pub use spec::{parse_range, parse_seconds};
 pub use time::{format_clock, parse_duration, parse_time};
 pub use transcript::{
     DEFAULT_FILLERS, Piece, Transcript, fillers, fillers_in, find_text, join_words, remap,
-    segments_from_words, silences, words_from_segments,
+    segments_from_words, silences, sync_words, words_from_segments,
 };
 
 use serde::{Deserialize, Serialize};

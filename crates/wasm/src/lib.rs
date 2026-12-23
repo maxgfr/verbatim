@@ -29,8 +29,19 @@ pub fn cut_list(delete: &str, duration: f64) -> Result<String, JsError> {
 }
 
 #[wasm_bindgen(js_name = fillers)]
-pub fn fillers(words: &str) -> Result<String, JsError> {
-    Ok(to(&verbatim_edl::fillers(&from::<Vec<Piece>>(words)?)))
+pub fn fillers(words: &str, language: Option<String>) -> Result<String, JsError> {
+    Ok(to(&verbatim_edl::fillers(
+        &from::<Vec<Piece>>(words)?,
+        language.as_deref(),
+    )))
+}
+
+/// The words of a transcript whose segments were corrected, on the times of the words said.
+#[wasm_bindgen(js_name = syncWords)]
+pub fn sync_words(transcript: &str) -> Result<String, JsError> {
+    Ok(to(&verbatim_edl::sync_words(&from::<Transcript>(
+        transcript,
+    )?)))
 }
 
 #[wasm_bindgen(js_name = silences)]

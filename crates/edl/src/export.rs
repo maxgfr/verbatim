@@ -72,12 +72,29 @@ pub struct ExportDoc {
     pub chapters: Vec<Chapter>,
 }
 
+/// The segments that say something, on one line each.
 fn segments(doc: &ExportDoc) -> Vec<Piece> {
+    lines(doc, " ")
+}
+
+/// The same for subtitles, where a line break typed in a correction is kept. A blank line never
+/// is: it would end the cue.
+fn cues(doc: &ExportDoc) -> Vec<Piece> {
+    lines(doc, "\n")
+}
+
+fn lines(doc: &ExportDoc, sep: &str) -> Vec<Piece> {
     doc.transcript
         .segments
         .iter()
         .map(|s| Piece {
-            text: s.text.trim().to_string(),
+            text: s
+                .text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+                .join(sep),
             ..s.clone()
         })
         .filter(|s| !s.text.is_empty())
@@ -96,9 +113,13 @@ fn stamp(seconds: f64, sep: char) -> String {
     )
 }
 
-/// A cue lasts at least 0.2 s, or players skip it.
-fn cue_end(s: &Piece) -> f64 {
-    s.end.max(s.start + 0.2)
+/// A cue lasts at least 0.2 s, or players skip it, unless the next one starts before that.
+fn cue_end(s: &Piece, next: Option<&Piece>) -> f64 {
+    let least = match next {
+        Some(n) if n.start > s.start => n.start.min(s.start + 0.2),
+        _ => s.start + 0.2,
+    };
+    s.end.max(least)
 }
 
 /// Paragraphs: segments joined until a pause of two seconds or more.
@@ -130,15 +151,15 @@ fn txt_timed(doc: &ExportDoc) -> String {
 }
 
 fn srt(doc: &ExportDoc) -> String {
-    segments(doc)
-        .iter()
+    let cues = cues(doc);
+    cues.iter()
         .enumerate()
         .map(|(i, s)| {
             format!(
                 "{}\n{} --> {}\n{}\n",
                 i + 1,
                 stamp(s.start, ','),
-                stamp(cue_end(s), ','),
+                stamp(cue_end(s, cues.get(i + 1)), ','),
                 s.text
             )
         })
@@ -147,15 +168,20 @@ fn srt(doc: &ExportDoc) -> String {
 }
 
 fn vtt(doc: &ExportDoc) -> String {
-    // "-->" inside a cue's text would end it early.
-    let cues: Vec<String> = segments(doc)
+    // "-->" inside a cue's text would end it early; "<" would open a tag and "&" an entity.
+    let list = cues(doc);
+    let cues: Vec<String> = list
         .iter()
-        .map(|s| {
+        .enumerate()
+        .map(|(i, s)| {
             format!(
                 "{} --> {}\n{}",
                 stamp(s.start, '.'),
-                stamp(cue_end(s), '.'),
-                s.text.replace("-->", "->")
+                stamp(cue_end(s, list.get(i + 1)), '.'),
+                s.text
+                    .replace("-->", "->")
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
             )
         })
         .collect();
@@ -307,6 +333,30 @@ mod tests {
         let vtt = render(&doc(), Format::Vtt);
         assert!(vtt.starts_with("WEBVTT\n\n00:00:00.000 --> 00:00:01.500\nBonjour.\n\n"));
         assert!(vtt.contains("Suite -> ici"));
+    }
+
+    #[test]
+    fn subtitles_survive_what_people_type() {
+        let mut d = doc();
+        d.transcript.segments[0].text = "Moins de <10 & plus\n\n  de >5".into();
+        d.transcript.segments[2] = Piece {
+            text: "Oui".into(),
+            start: 1.5,
+            end: 1.52,
+        };
+        d.transcript.segments[3].start = 1.6;
+        let vtt = render(&d, Format::Vtt);
+        assert!(
+            vtt.contains("\nMoins de &lt;10 &amp; plus\nde >5\n\n"),
+            "{vtt}"
+        );
+        // A short cue is made longer, never over the next one.
+        assert!(vtt.contains("00:00:01.500 --> 00:00:01.600\nOui"), "{vtt}");
+        let srt = render(&d, Format::Srt);
+        assert!(srt.contains("\nMoins de <10 & plus\nde >5\n\n2\n"), "{srt}");
+        // Plain text has no use for the break.
+        assert!(render(&d, Format::Txt).starts_with("Moins de <10 & plus de >5 "));
+        assert_eq!(render(&d, Format::TxtTimed).lines().count(), 3);
     }
 
     #[test]

@@ -45,7 +45,10 @@ const words = (w: TranscriptPiece[]) => JSON.stringify(w);
 
 export const resolve = (edits: Edit[], duration: number): CutList => JSON.parse(edl.resolve(JSON.stringify(edits), duration));
 export const cutList = (ranges: Range[], duration: number): CutList => JSON.parse(edl.cutList(JSON.stringify(ranges), duration));
-export const fillers = (w: TranscriptPiece[]): Range[] => JSON.parse(edl.fillers(words(w)));
+/** Hesitations; `language` leaves out those that are ordinary words in it. */
+export const fillers = (w: TranscriptPiece[], language?: string): Range[] => JSON.parse(edl.fillers(words(w), language));
+/** The transcript's words, following the corrections made to its segments. */
+export const syncWords = (t: Transcript): TranscriptPiece[] => JSON.parse(edl.syncWords(JSON.stringify(t)));
 export const silences = (w: TranscriptPiece[], duration: number, minGap: number, pad = 0.15): Range[] => JSON.parse(edl.silences(words(w), duration, minGap, pad));
 export const findText = (w: TranscriptPiece[], query: string): Range[] => JSON.parse(edl.findText(words(w), query));
 export const remap = (t: Transcript, cuts: CutList): Transcript => JSON.parse(edl.remap(JSON.stringify(t), JSON.stringify(cuts)));

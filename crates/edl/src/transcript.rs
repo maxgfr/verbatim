@@ -43,7 +43,36 @@ pub const DEFAULT_FILLERS: &[&str] = &[
     // English
     "um", "umm", "uh", "uhh", "uhm", "erm", "er", "ah", "mm", "mhm",
     // German, Spanish, Italian
-    "äh", "ähm", "öh", "ehm", "eeh", "este",
+    "äh", "ähm", "öh", "ehm", "eeh",
+];
+
+/// Hesitations that are ordinary words elsewhere, and the languages where they are:
+/// "er" is "he" in German, "is" in Danish; "um" is "a" in Portuguese, "at" in German.
+const ORDINARY: &[(&str, &[&str])] = &[
+    (
+        "er",
+        &["de", "nl", "da", "nb", "nn", "no", "sv", "lb", "is"],
+    ),
+    (
+        "um",
+        &[
+            "de", "pt", "gl", "lb", "is", "hr", "sr", "bs", "sl", "sk", "cs",
+        ],
+    ),
+];
+
+/// Everyday words that give those languages away when the model did not name one.
+const TELLTALES: &[(&str, &str)] = &[
+    ("und", "de"),
+    ("nicht", "de"),
+    ("não", "pt"),
+    ("uma", "pt"),
+    ("het", "nl"),
+    ("een", "nl"),
+    ("og", "da"),
+    ("ikke", "da"),
+    ("och", "sv"),
+    ("inte", "sv"),
 ];
 
 fn bare(word: &str) -> String {
@@ -51,9 +80,33 @@ fn bare(word: &str) -> String {
         .to_lowercase()
 }
 
-/// The filler words, each as its own range.
-pub fn fillers(words: &[Piece]) -> Vec<Range> {
-    fillers_in(words, DEFAULT_FILLERS)
+/// The filler words, each as its own range. `language` (ISO 639-1, a region is ignored) leaves out
+/// those that are ordinary words in it.
+pub fn fillers(words: &[Piece], language: Option<&str>) -> Vec<Range> {
+    let code = language
+        .and_then(|l| l.split(['-', '_']).next())
+        .map(str::to_lowercase)
+        .filter(|l| !l.is_empty())
+        .or_else(|| {
+            words.iter().find_map(|w| {
+                let b = bare(&w.text);
+                TELLTALES
+                    .iter()
+                    .find(|(t, _)| *t == b)
+                    .map(|(_, l)| (*l).to_string())
+            })
+        })
+        .unwrap_or_default();
+    let list: Vec<&str> = DEFAULT_FILLERS
+        .iter()
+        .copied()
+        .filter(|f| {
+            !ORDINARY
+                .iter()
+                .any(|(w, langs)| w == f && langs.contains(&code.as_str()))
+        })
+        .collect();
+    fillers_in(words, &list)
 }
 
 /// The words of `list` (a filler list for any language), each as its own range.
@@ -173,22 +226,162 @@ pub fn segments_from_words(words: &[Piece], pause: f64, max_words: usize) -> Vec
 pub fn words_from_segments(segments: &[Piece]) -> Vec<Piece> {
     let mut out = Vec::new();
     for s in segments {
-        let words: Vec<&str> = s.text.split_whitespace().collect();
-        let total: usize = words.iter().map(|w| w.chars().count()).sum();
-        if total == 0 {
-            continue;
-        }
-        let mut at = s.start;
-        for w in words {
-            let len = (s.end - s.start) * w.chars().count() as f64 / total as f64;
-            out.push(Piece {
+        out.extend(words_from_tokens(s.text.split_whitespace(), s.start, s.end));
+    }
+    out
+}
+
+fn words_from_tokens<'a>(
+    words: impl Iterator<Item = &'a str> + Clone,
+    start: f64,
+    end: f64,
+) -> Vec<Piece> {
+    let total: usize = words.clone().map(|w| w.chars().count()).sum();
+    let mut at = start;
+    words
+        .map(|w| {
+            let len = (end - start) * w.chars().count() as f64 / total as f64;
+            let piece = Piece {
                 text: w.to_string(),
                 start: at,
                 end: at + len,
-            });
+            };
             at += len;
+            piece
+        })
+        .collect()
+}
+
+/// Where a segment's words are in `words`, both in time order.
+fn own_words(segment: &Piece, words: &[Piece]) -> std::ops::Range<usize> {
+    let first = words.partition_point(|w| w.start < segment.start - 0.005);
+    let last = words.partition_point(|w| w.start < segment.end - 0.005);
+    first..last.max(first)
+}
+
+fn same_letters(words: &[Piece], text: &str) -> bool {
+    words
+        .iter()
+        .flat_map(|w| w.text.chars())
+        .filter(|c| !c.is_whitespace())
+        .eq(text.chars().filter(|c| !c.is_whitespace()))
+}
+
+/// A text's words; a sign standing alone ("«", "?", "–") stays with its neighbour, space included.
+fn tokens(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut lead = String::new();
+    for t in text.split_whitespace() {
+        if t.chars().any(char::is_alphanumeric) {
+            out.push(format!("{lead}{t}"));
+            lead.clear();
+        } else if let Some(last) = out.last_mut() {
+            last.push(' ');
+            last.push_str(t);
+        } else {
+            lead.push_str(t);
+            lead.push(' ');
         }
     }
+    out
+}
+
+/// `text`'s words timed from what was said: a word that is still there keeps its time, the
+/// others share the time of the words they replace, or of the word before them.
+fn retime(text: &str, said: &[Piece], segment: &Piece) -> Vec<Piece> {
+    let new = tokens(text);
+    let spread = |texts: &[String], start: f64, end: f64, out: &mut Vec<Piece>| {
+        out.extend(words_from_tokens(
+            texts.iter().map(String::as_str),
+            start,
+            end.max(start),
+        ));
+    };
+    let mut out = Vec::with_capacity(new.len());
+    if said.is_empty() || new.len().saturating_mul(said.len()) > 4_000_000 {
+        spread(&new, segment.start, segment.end, &mut out);
+        return out;
+    }
+    // Longest common subsequence of the two word lists.
+    let a: Vec<String> = new.iter().map(|w| bare(w)).collect();
+    let b: Vec<String> = said.iter().map(|w| bare(&w.text)).collect();
+    let width = b.len() + 1;
+    let mut lcs = vec![0_u32; (a.len() + 1) * width];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i * width + j] = if a[i] == b[j] {
+                lcs[(i + 1) * width + j + 1] + 1
+            } else {
+                lcs[(i + 1) * width + j].max(lcs[i * width + j + 1])
+            };
+        }
+    }
+    let (mut i, mut j) = (0, 0);
+    loop {
+        // The words changed before the next one the two lists share.
+        let (from, was) = (i, j);
+        while i < a.len() && j < b.len() && a[i] != b[j] {
+            if lcs[(i + 1) * width + j] >= lcs[i * width + j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+        if i == a.len() || j == b.len() {
+            (i, j) = (a.len(), b.len());
+        }
+        if from < i {
+            if was < j {
+                spread(&new[from..i], said[was].start, said[j - 1].end, &mut out);
+            } else if let Some(prev) = out.pop() {
+                let mut texts = vec![prev.text];
+                texts.extend_from_slice(&new[from..i]);
+                spread(&texts, prev.start, prev.end, &mut out);
+            } else {
+                // Added before the first word: they share its time.
+                let first = &said[j.min(said.len() - 1)];
+                let mut texts = new[from..i].to_vec();
+                if i < a.len() {
+                    texts.push(new[i].clone());
+                    (i, j) = (i + 1, j + 1);
+                }
+                spread(&texts, first.start, first.end, &mut out);
+                continue;
+            }
+        }
+        if i == a.len() {
+            return out;
+        }
+        out.push(Piece {
+            text: new[i].clone(),
+            start: said[j].start,
+            end: said[j].end,
+        });
+        (i, j) = (i + 1, j + 1);
+    }
+}
+
+/// The words of a transcript whose segments were corrected: those of a corrected segment are
+/// its text's, on the times of the words said. Untouched segments keep theirs.
+pub fn sync_words(t: &Transcript) -> Vec<Piece> {
+    if t.words.is_empty() {
+        return vec![];
+    }
+    let mut out = Vec::with_capacity(t.words.len());
+    let mut done = 0;
+    for s in &t.segments {
+        let own = own_words(s, &t.words);
+        let own = own.start.max(done)..own.end.max(done);
+        out.extend_from_slice(&t.words[done..own.start]);
+        done = own.end;
+        let said = &t.words[own];
+        if same_letters(said, &s.text) {
+            out.extend_from_slice(said);
+        } else {
+            out.extend(retime(&s.text, said, s));
+        }
+    }
+    out.extend_from_slice(&t.words[done..]);
     out
 }
 
@@ -224,10 +417,12 @@ fn remap_pieces(pieces: &[Piece], delete: &[Range]) -> Vec<Piece> {
 }
 
 /// The transcript of the edited media: pieces that were cut are dropped, the
-/// others moved earlier by what was cut before them. `delete` must be merged.
+/// others moved earlier by what was cut before them. A corrected segment keeps its
+/// correction. `delete` must be merged.
 pub fn remap(t: &Transcript, delete: &[Range]) -> Transcript {
-    let words = remap_pieces(&t.words, delete);
-    let segments = if t.words.is_empty() {
+    let spoken = sync_words(t);
+    let words = remap_pieces(&spoken, delete);
+    let segments = if spoken.is_empty() {
         remap_pieces(&t.segments, delete)
     } else {
         // A segment cut in part keeps only the words that are left.
@@ -239,13 +434,14 @@ pub fn remap(t: &Transcript, delete: &[Range]) -> Transcript {
         t.segments
             .iter()
             .filter_map(|s| {
-                let kept: Vec<&Piece> = t
-                    .words
-                    .iter()
-                    .filter(|w| w.start >= s.start - 0.005 && w.end <= s.end + 0.005 && !inside(w))
-                    .collect();
+                let own = &spoken[own_words(s, &spoken)];
+                let kept: Vec<&Piece> = own.iter().filter(|w| !inside(w)).collect();
                 let (first, last) = (kept.first()?, kept.last()?);
-                let text = join_words(kept.iter().map(|w| w.text.as_str()));
+                let text = if kept.len() == own.len() {
+                    s.text.trim().to_string()
+                } else {
+                    join_words(kept.iter().map(|w| w.text.as_str()))
+                };
                 text.chars().any(char::is_alphanumeric).then(|| Piece {
                     text,
                     start: shift(first.start, delete),
@@ -292,7 +488,7 @@ mod tests {
             w("euro", 1.5, 1.9),
         ];
         assert_eq!(
-            fillers(&words),
+            fillers(&words, None),
             vec![Range::new(0.6, 0.9), Range::new(1.2, 1.4)]
         );
     }
@@ -369,9 +565,97 @@ mod tests {
             words: words.clone(),
             word_timings: "exact".into(),
         };
-        let out = remap(&t, &fillers(&words));
+        let out = remap(&t, &fillers(&words, None));
         assert_eq!(out.segments, vec![w("Bonjour toi.", 0.0, 1.1)]);
         assert_eq!(out.words.len(), 2);
+    }
+
+    fn corrected(text: &str) -> Transcript {
+        Transcript {
+            text: String::new(),
+            language: Some("fr".into()),
+            duration: Some(4.0),
+            segments: vec![w("Bonjour.", 0.0, 0.5), w(text, 1.0, 3.0)],
+            words: vec![
+                w("Bonjour.", 0.0, 0.5),
+                w("Le", 1.0, 1.2),
+                w("pris", 1.2, 1.6),
+                w("euh", 1.7, 2.0),
+                w("des", 2.1, 2.3),
+                w("logiciels.", 2.3, 3.0),
+            ],
+            word_timings: "exact".into(),
+        }
+    }
+
+    #[test]
+    fn a_corrected_segment_keeps_its_text_in_the_edit() {
+        let t = corrected("Le prix, euh, des logiciels libres ?");
+        // Nothing of it cut: the text as corrected.
+        let out = remap(&t, &[Range::new(0.0, 0.8)]);
+        assert_eq!(
+            out.segments,
+            vec![w("Le prix, euh, des logiciels libres ?", 0.2, 2.2)]
+        );
+        // A word of it cut: the rest, still as corrected.
+        let out = remap(&t, &fillers(&t.words, None));
+        assert_eq!(out.segments[1].text, "Le prix, des logiciels libres ?");
+        assert_eq!((out.segments[1].start, out.segments[1].end), (1.0, 2.7));
+        // Emptied: gone.
+        assert_eq!(remap(&corrected(""), &[]).segments.len(), 1);
+    }
+
+    #[test]
+    fn corrected_words_take_the_times_of_what_was_said() {
+        let words = sync_words(&corrected("Alors le prix des logiciels."));
+        let ms = |t: f64| (t * 1000.0).round() / 1000.0;
+        let times: Vec<(&str, f64, f64)> = words
+            .iter()
+            .map(|p| (p.text.as_str(), ms(p.start), ms(p.end)))
+            .collect();
+        assert_eq!(times[0], ("Bonjour.", 0.0, 0.5));
+        assert_eq!((times[1].0, times[1].1), ("Alors", 1.0));
+        assert_eq!((times[2].0, times[2].2), ("le", 1.2));
+        assert_eq!(times[3], ("prix", 1.2, 2.0));
+        assert_eq!(times[4], ("des", 2.1, 2.3));
+        assert_eq!(times[5], ("logiciels.", 2.3, 3.0));
+        // Untouched, nothing moves.
+        let same = corrected("Le pris euh des logiciels.");
+        assert_eq!(sync_words(&same), same.words);
+        // Every word stays inside its segment, in order.
+        for text in [
+            "un",
+            "un deux trois quatre cinq six sept huit neuf",
+            "?",
+            "des des des",
+        ] {
+            let words = sync_words(&corrected(text));
+            assert!(
+                words[1..]
+                    .iter()
+                    .all(|p| p.start >= 1.0 && p.end <= 3.0 + 1e-9 && p.end >= p.start),
+                "{words:?}"
+            );
+            assert!(words.is_sorted_by(|a, b| a.start <= b.start), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_words_are_not_hesitations() {
+        let pt = [w("um", 0.0, 0.2), w("livro", 0.2, 0.6), w("hum", 1.0, 1.3)];
+        assert_eq!(fillers(&pt, Some("pt-BR")), vec![Range::new(1.0, 1.3)]);
+        let de = [
+            w("Er", 0.0, 0.2),
+            w("ist", 0.2, 0.4),
+            w("um", 0.4, 0.5),
+            w("äh", 0.6, 0.8),
+            w("und", 0.8, 1.0),
+        ];
+        assert_eq!(fillers(&de, None), vec![Range::new(0.6, 0.8)]);
+        let es = [w("este", 0.0, 0.2), w("libro", 0.2, 0.6)];
+        assert!(fillers(&es, Some("es")).is_empty());
+        let en = [w("um", 0.0, 0.2), w("er", 0.3, 0.4)];
+        assert_eq!(fillers(&en, Some("en")).len(), 2);
     }
 
     #[test]

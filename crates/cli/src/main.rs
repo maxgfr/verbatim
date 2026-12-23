@@ -792,7 +792,7 @@ fn plan(media: &Path, a: &EditArgs, duration: f64, quiet: bool) -> Result<Planne
         if let Some(list) = &filler_words {
             ranges.extend(verbatim_edl::fillers_in(&t.words, list));
         } else if a.fillers {
-            ranges.extend(verbatim_edl::fillers(&t.words));
+            ranges.extend(verbatim_edl::fillers(&t.words, t.language.as_deref()));
         }
         if let Some(gap) = a.silences {
             ranges.extend(verbatim_edl::silences(&t.words, duration, gap, a.pad));
