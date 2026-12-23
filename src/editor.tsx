@@ -181,6 +181,8 @@ export function Editor({ id }: { id: string }) {
     };
     p.addEventListener("play", start);
     p.addEventListener("seeked", tick);
+    // Already playing: the change came from the preview box or a new cut, and no "play" will follow.
+    if (!p.paused) start();
     return () => {
       cancelAnimationFrame(raf);
       p.removeEventListener("play", start);

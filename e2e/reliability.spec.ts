@@ -313,6 +313,22 @@ test("a correction still being typed is kept when the tab closes", async ({ page
   await expect(row(page, 0)).toContainText("Bonsoir.");
 });
 
+test("the cuts are skipped when the box is ticked while it plays", async ({ page }) => {
+  await page.goto("./");
+  await pick(page).setInputFiles(wav("long.wav", 12));
+  await expect(page.locator(".tracklist")).toContainText("Sound of 12 s.");
+  await importCuts(page, [[3, 10]]);
+  await expect(page.locator(".cut-list .cuts li")).toHaveCount(1);
+  const player = page.locator("audio, video");
+  await player.evaluate((p: HTMLMediaElement) => {
+    p.muted = true;
+    return p.play();
+  });
+  await page.getByLabel("Play without the cuts").check();
+  // Played through, the cut would take seven seconds.
+  await expect.poll(() => player.evaluate((p: HTMLMediaElement) => p.currentTime), { timeout: 6000 }).toBeGreaterThan(9.9);
+});
+
 async function correct(page: Page, segment: number, text: string) {
   await page.getByRole("button", { name: `Correct segment ${segment}` }).click({ force: true });
   await page.getByLabel(`Text of segment ${segment}`).fill(text);
