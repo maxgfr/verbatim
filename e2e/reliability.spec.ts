@@ -312,3 +312,72 @@ test("a correction still being typed is kept when the tab closes", async ({ page
   await reload(page);
   await expect(row(page, 0)).toContainText("Bonsoir.");
 });
+
+async function correct(page: Page, segment: number, text: string) {
+  await page.getByRole("button", { name: `Correct segment ${segment}` }).click({ force: true });
+  await page.getByLabel(`Text of segment ${segment}`).fill(text);
+  await page.getByLabel(`Text of segment ${segment}`).press("Enter");
+}
+
+/** From now on this page's storage refuses these operations; the other tabs' goes on. */
+const refuse = (page: Page, ...operations: ("put" | "delete")[]) =>
+  page.evaluate((operations) => {
+    for (const name of operations)
+      IDBObjectStore.prototype[name] = () => {
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      };
+  }, operations);
+
+test("a correction in one tab and a cut in the other, before either hears of it, are both kept", async ({ page, context }) => {
+  // Without the channel between the tabs, neither ever hears of the other's change.
+  await context.addInitScript(() => void Reflect.deleteProperty(window, "BroadcastChannel"));
+  const id = await openSeeded(page);
+  const other = await context.newPage();
+  await other.goto(`./#/t/${id}`);
+  await expect(row(other, 0)).toContainText("Bonjour");
+  await correct(page, 1, "Bonsoir et bienvenue.");
+  await expect.poll(() => asksBeforeLeaving(page)).toBe(false);
+  await other.getByRole("button", { name: "Cut segment 6" }).click({ force: true });
+  await expect(row(other, 0)).toContainText("Bonsoir");
+  // The other way round, and a cut on each side.
+  await page.getByRole("button", { name: "Cut segment 3" }).click({ force: true });
+  await expect(page.locator(".cut-list .cuts li")).toHaveCount(2);
+  await reload(page);
+  await expect(row(page, 0)).toContainText("Bonsoir");
+  await expect(page.locator(".cut-list .cuts li")).toHaveCount(2);
+});
+
+test("a correction the storage refused outlives a change made in another tab", async ({ page, context }) => {
+  const id = await openSeeded(page);
+  const other = await context.newPage();
+  await other.goto(`./#/t/${id}`);
+  await expect(row(other, 0)).toContainText("Bonjour");
+  await page.evaluate(() => Object.assign(window, { put: IDBObjectStore.prototype.put }));
+  await refuse(page, "put");
+  await correct(page, 1, "Bonsoir et bienvenue.");
+  await expect(page.getByRole("alert")).toContainText("Storage for this site is full");
+  await other.getByRole("button", { name: "Cut segment 6" }).click({ force: true });
+  await expect(page.locator(".cut-list .cuts li")).toHaveCount(1);
+  await expect(row(page, 0)).toContainText("Bonsoir");
+  // Room again: the next change takes the refused one with it.
+  await page.evaluate(() => void (IDBObjectStore.prototype.put = (window as unknown as { put: IDBObjectStore["put"] }).put));
+  await page.getByRole("button", { name: "Cut segment 3" }).click({ force: true });
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await reload(page);
+  await expect(row(page, 0)).toContainText("Bonsoir");
+  await expect(page.locator(".cut-list .cuts li")).toHaveCount(2);
+});
+
+test("a stored transcript is not said to be deleted because its last correction was refused", async ({ page }) => {
+  await openSeeded(page);
+  await refuse(page, "put", "delete");
+  await correct(page, 1, "Bonsoir et bienvenue.");
+  await expect(page.getByRole("alert")).toContainText("Storage for this site is full");
+  await page.getByRole("link", { name: "History" }).click();
+  await page.getByRole("button", { name: "Delete every transcript" }).click();
+  await expect(page.getByText(/^The browser refused to delete/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+  // The correction is still there to export.
+  await page.getByRole("link", { name: "talk.mp4", exact: true }).click();
+  await expect(row(page, 0)).toContainText("Bonsoir");
+});

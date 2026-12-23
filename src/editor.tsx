@@ -9,7 +9,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState
 import { cutList, type Range, syncWords } from "./edl/index.ts";
 import { revertCuts, without } from "./engine/corrections.ts";
 import { ExportPanel } from "./export-panel.tsx";
-import { getDoc, media, saveDoc, useDocs, useDocsReady } from "./engine/store.ts";
+import { type Change, getDoc, media, updateDoc, useDocs, useDocsReady } from "./engine/store.ts";
 import { clock } from "./engine/time.ts";
 import type { Doc, TranscriptPiece } from "./engine/types.ts";
 import { languageLabel, useLang } from "./i18n.ts";
@@ -115,14 +115,8 @@ export function Editor({ id }: { id: string }) {
     media.set(id, f);
     setFile(f);
   };
-  const update = useCallback(
-    (fn: (d: Doc) => Doc) => {
-      // The store's latest copy, not this render's: several updates may land before the next render.
-      const current = getDoc(id);
-      if (current) void saveDoc(fn(current)).catch(() => {});
-    },
-    [id],
-  );
+  // On the store's latest copy, not this render's: several updates may land before the next render.
+  const update = useCallback((change: Change) => updateDoc(id, change), [id]);
 
   const transcript = doc?.transcript;
   const segments = transcript?.segments ?? NONE;
@@ -209,29 +203,21 @@ export function Editor({ id }: { id: string }) {
     list.current?.querySelector(`[data-s="${playingSeg}"]`)?.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }, [playingSeg]);
 
-  // Both read the document's latest cuts, not this render's: two quick clicks must both count.
-  const setCuts = useCallback(
-    (ranges: Range[]) => {
-      update((d) => {
-        const next = cutList(ranges, duration).delete;
-        history.current.push({ before: (d.cuts ?? []) as Range[], after: next });
-        return { ...d, cuts: next };
-      });
+  // Reads the document's latest cuts, not this render's: two quick clicks must both count.
+  const changeCuts = useCallback(
+    (next: (old: Range[]) => Range[]) => {
+      const before = (getDoc(id)?.cuts ?? []) as Range[];
+      const after = cutList(next(before), duration).delete;
+      // Nothing new to cut (the same button twice): nothing to undo either.
+      if (JSON.stringify(after) === JSON.stringify(before)) return;
+      history.current.push({ before, after });
+      // Only the difference: a cut that another tab made meanwhile stays.
+      update((d) => ({ ...d, cuts: revertCuts((d.cuts ?? []) as Range[], after, before, duration) }));
     },
-    [duration, update],
+    [id, duration, update],
   );
-  const addCuts = useCallback(
-    (ranges: Range[]) => {
-      update((d) => {
-        const old = (d.cuts ?? []) as Range[];
-        const next = cutList([...old, ...ranges], duration).delete;
-        // Nothing new to cut (the same button twice): nothing to undo either.
-        if (JSON.stringify(next) !== JSON.stringify(old)) history.current.push({ before: old, after: next });
-        return { ...d, cuts: next };
-      });
-    },
-    [duration, update],
-  );
+  const setCuts = useCallback((ranges: Range[]) => changeCuts(() => ranges), [changeCuts]);
+  const addCuts = useCallback((ranges: Range[]) => changeCuts((old) => [...old, ...ranges]), [changeCuts]);
   const undoCut = useCallback(() => {
     const last = history.current.pop();
     // A second click before the button is gone: nothing left to undo, and no cut to lose.
@@ -242,13 +228,16 @@ export function Editor({ id }: { id: string }) {
   /** A segment's text as corrected, in the language on screen. */
   const correct = useCallback(
     (i: number, value: string) => {
+      const start = getDoc(id)?.transcript.segments[i]?.start;
       update((d) => {
+        // Transcribed again in another tab: this is not a correction of that text.
+        if (d.transcript.segments[i]?.start !== start) return d;
         const shown = view ? d.translations?.[view] : undefined;
         if (view && shown) return { ...d, translations: { ...d.translations, [view]: d.transcript.segments.map((s, j) => (j === i ? value : (shown[j] ?? s.text))) } };
         return { ...d, transcript: { ...d.transcript, segments: d.transcript.segments.map((x, j) => (j === i ? { ...x, text: value } : x)) } };
       });
     },
-    [update, view],
+    [id, update, view],
   );
 
   /** The selected words as a range, or null. */

@@ -44,7 +44,7 @@ async function tx<T>(mode: IDBTransactionMode, run: (s: IDBObjectStore) => IDBRe
       const req = run(t.objectStore(STORE));
       // Written once the transaction is complete: a full disk can still undo a request that succeeded.
       t.oncomplete = () => resolve(req.result);
-      t.onabort = () => reject(t.error ?? req.error);
+      t.onabort = () => reject(t.error ?? req.error ?? new Error("The browser refused the change."));
     });
   } finally {
     writes -= write;
@@ -71,10 +71,30 @@ export function mergeDocs(stored: Doc[], mine: Doc[]): Doc[] {
   return newestFirst([...byId.values()]);
 }
 
+/** A change to a document. It is made here at once, and made again on the stored copy when another tab wrote that first. */
+export type Change = (d: Doc) => Doc;
+/** The changes made here that are not on the disk: on their way, or refused. */
+const pending = new Map<string, Change[]>();
+/** When each document was last changed, as this tab last saw it on the disk. None: it never got there. */
+const onDisk = new Map<string, number>();
+
+const apply = (d: Doc, change: Change): Doc => ({ ...change(d), updatedAt: Math.max(Date.now(), d.updatedAt + 1) });
+const replay = (d: Doc): Doc => (pending.get(d.id) ?? []).reduce((now, change) => apply(now, change), d);
+
+/** The documents of this tab with what the disk holds: another tab's changes, under those made here and not stored yet. */
+function withStored(stored: Doc[], mine: Doc[]): Doc[] {
+  const theirs = new Set(stored.filter((d) => pending.has(d.id) && onDisk.get(d.id) !== d.updatedAt).map((d) => d.id));
+  for (const d of stored) onDisk.set(d.id, d.updatedAt);
+  return mergeDocs(
+    stored.map((d) => (theirs.has(d.id) ? replay(d) : d)),
+    mine.filter((d) => !theirs.has(d.id)),
+  );
+}
+
 export function loadDocs(): Promise<Doc[]> {
   return (loading ??= tx<Doc[]>("readonly", (s) => s.getAll())
     .then((stored) => {
-      docs = mergeDocs(stored, docs);
+      docs = withStored(stored, docs);
     })
     .catch(() => {
       // Blocked or unreadable: the session goes on in memory, and the next page asks again.
@@ -99,8 +119,9 @@ async function refresh(id?: string): Promise<void> {
     const stored = await tx<Doc[]>("readonly", (s) => s.getAll(id));
     const there = new Set(stored.map((d) => d.id));
     // Not there any more: deleted in the other tab, unless it was never stored or changed here meanwhile.
-    const deleted = (d: Doc) => (id === undefined || d.id === id) && !there.has(d.id) && !failed.has(d.id) && asked.includes(d);
-    docs = mergeDocs(stored, docs.filter((d) => !deleted(d)));
+    const missing = new Set(asked.filter((d) => (id === undefined || d.id === id) && !there.has(d.id)));
+    for (const d of missing) onDisk.delete(d.id);
+    docs = withStored(stored, docs.filter((d) => !missing.has(d) || failed.has(d.id)));
     emit();
   } catch {}
 }
@@ -121,21 +142,64 @@ const track = (id: string, ok: boolean) => {
   emit();
 };
 
-async function put(next: Doc): Promise<void> {
-  // Memory first, so an update made before the write lands builds on this one.
+function show(next: Doc) {
   docs = newestFirst([next, ...docs.filter((d) => d.id !== next.id)]);
   emit();
-  try {
-    await tx("readwrite", (s) => s.put(next));
-  } catch (e) {
-    track(next.id, false);
-    throw e;
-  }
-  track(next.id, true);
-  tell(next.id);
 }
 
-export const saveDoc = (doc: Doc): Promise<void> => put({ ...doc, updatedAt: Math.max(Date.now(), doc.updatedAt + 1) });
+/**
+ * Put a document on the disk. Another tab may have changed the stored one since this tab read it:
+ * then the changes made here are made again on that one, in the same transaction.
+ */
+async function write(id: string): Promise<void> {
+  const out: { doc?: Doc; made: number; theirs: boolean } = { made: 0, theirs: false };
+  try {
+    await tx("readwrite", (s) => {
+      const got: IDBRequest<Doc | undefined> = s.get(id);
+      got.onsuccess = () => {
+        const stored = got.result;
+        out.made = pending.get(id)?.length ?? 0;
+        out.theirs = !!stored && stored.updatedAt !== onDisk.get(id);
+        out.doc = stored && out.theirs ? replay(stored) : getDoc(id);
+        try {
+          if (out.doc) s.put(out.doc);
+        } catch {
+          s.transaction.abort();
+        }
+      };
+      return got;
+    });
+  } catch (e) {
+    track(id, false);
+    throw e;
+  }
+  const left = pending.get(id)?.slice(out.made) ?? [];
+  if (left.length) pending.set(id, left);
+  else pending.delete(id);
+  // Deleted here meanwhile.
+  if (!out.doc) return;
+  onDisk.set(id, out.doc.updatedAt);
+  if (out.theirs && getDoc(id)) show(replay(out.doc));
+  track(id, true);
+  tell(id);
+}
+
+/** Keep a new document. It is in memory first, so that a change made before the write lands builds on it. */
+export function saveDoc(doc: Doc): Promise<void> {
+  show(doc);
+  return write(doc.id);
+}
+
+/** Change a document: here at once, then on the disk. What it was and what it became, or null when it is gone. */
+export function updateDoc(id: string, change: Change): { before: Doc; after: Doc } | null {
+  const before = getDoc(id);
+  if (!before) return null;
+  const after = apply(before, change);
+  pending.set(id, [...(pending.get(id) ?? []), change]);
+  show(after);
+  void write(id).catch(() => {});
+  return { before, after };
+}
 
 /** True while a document of this session could not be stored. */
 export const useUnsaved = (): boolean => useSyncExternalStore(subscribe, () => unsaved);
@@ -154,8 +218,8 @@ export async function deleteDocs(ids: string[]): Promise<Deleted> {
     try {
       await tx("readwrite", (s) => s.delete(id));
     } catch {
-      // Never stored: there is nothing to delete.
-      if (!failed.has(id)) {
+      // Never stored: there is nothing to delete. A refused change is another matter: what it changed is still there.
+      if (onDisk.has(id)) {
         gone.incomplete = true;
         continue;
       }
@@ -166,6 +230,8 @@ export async function deleteDocs(ids: string[]): Promise<Deleted> {
     if (file) gone.media.push([id, file]);
     docs = docs.filter((d) => d.id !== id);
     media.delete(id);
+    onDisk.delete(id);
+    pending.delete(id);
     track(id, true);
     tell(id);
   }
@@ -179,7 +245,7 @@ export async function restoreDocs(gone: Deleted): Promise<void> {
   for (const d of gone.docs) {
     const [stored] = await tx<Doc[]>("readonly", (s) => s.getAll(d.id)).catch((): Doc[] => []);
     if (stored || getDoc(d.id)) await refresh(d.id);
-    else await put(d).catch(() => {});
+    else await saveDoc(d).catch(() => {});
   }
 }
 
