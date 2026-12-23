@@ -10,7 +10,7 @@
   --paper-2: oklch(94.6% 0.006 255);
   --ink: oklch(23% 0.018 265);
   --ink-2: oklch(44% 0.016 265);
-  --ink-3: oklch(58% 0.012 265);
+  --ink-3: oklch(54% 0.012 265);
   --rule: oklch(86% 0.008 260);
   --rule-strong: oklch(70% 0.012 262);
   --accent: oklch(46% 0.2 266);
@@ -85,9 +85,15 @@ html {
   scrollbar-color: var(--rule-strong) transparent;
 }
 
+/* The page goes under a phone's notch and home bar (viewport-fit=cover): its content does not. */
 body {
   margin: 0;
   min-height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+[hidden] {
+  display: none !important;
 }
 
 ::selection {
@@ -1316,5 +1322,25 @@ textarea:focus-visible {
   *::after {
     transition-duration: 0ms !important;
     animation-duration: 0ms !important;
+  }
+}
+
+/* A finger needs more room than a pointer. */
+@media (pointer: coarse) {
+  .icon-button,
+  .segmented button,
+  .bar nav a,
+  .track-row .time,
+  .cuts .time {
+    min-block-size: 2.5rem;
+  }
+
+  .bar nav a {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .track-actions .icon-button {
+    min-inline-size: 2.25rem;
   }
 }

@@ -17,7 +17,9 @@ sw.addEventListener("install", (event: ExtendableEvent) => {
   event.waitUntil(
     caches
       .open(CACHE)
-      .then((c) => c.addAll(precache.map(abs)))
+      // Past the HTTP cache: worker.js and edl.wasm keep their names from one version to the next,
+      // and GitHub Pages lets the browser reuse them for ten minutes.
+      .then((c) => c.addAll(precache.map((p) => new Request(abs(p), { cache: "reload" }))))
       .then(() => sw.skipWaiting()),
   );
 });
