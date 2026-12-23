@@ -19,7 +19,7 @@ Transcription services want your recording on their servers, and editing a talk 
 ## In the browser
 
 1. Drop a video or audio file. The page says which model will run and what it downloads, once (Parakeet TDT 0.6B v3, about 670 MB; Canary 215 MB; Whisper from 80 MB). Name the spoken language when you know it: English, French, German and Spanish then go to Canary, which is told the language, where Parakeet would guess it.
-2. The transcript opens next to the media. The playing word is underlined; click any word to hear it. Correct a segment in place.
+2. The transcript opens next to the media. The playing word is underlined; click any word to hear it. Correct a segment in place. A segment the model itself was not sure of is marked “unsure”: on a short or unclear clip it can write a sentence nobody said. Its text stays, for you to check by ear.
 3. Cut: select words and press Delete, use a segment's scissors, remove hesitations or long pauses, or say it in any language (“supprime de 15:39 à 15:43 et les 5:42 dernières minutes”, “remove the part about pricing”) to your own AI model, whose plan is shown before it applies.
 4. Play without the cuts, then export the edited file (MP4 or M4A, rendered with WebCodecs in the page), its subtitles, or the cut list and the matching `verbatim cut` command.
 
@@ -59,7 +59,9 @@ hesitations (with your own word list for any language), pauses, saved cut lists,
 `--audio-bitrate`, `--no-audio`, `--fast`). It runs the same Parakeet and Canary exports as the site
 through ONNX Runtime (downloaded once, pinned by revision and SHA-256; `--lang fr|de|es` uses Canary,
 told the language, since Parakeet can mistake accented speech for English) and cuts with ffmpeg.
-`verbatim --help` for everything.
+`verbatim --help` for everything. After Canary, the segments the model was not sure of are listed on
+stderr, marked by `verbatim segments`, and carry their `confidence` (0 to 1) in the JSON; Parakeet's
+runtime does not give it on the command line.
 
 ### Agent skill
 

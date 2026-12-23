@@ -106,6 +106,7 @@ mod tests {
                 text: "Bonjour".into(),
                 start: 1.5,
                 end: 2.0,
+                ..crate::Piece::default()
             }],
             words: vec![],
             word_timings: "exact".into(),

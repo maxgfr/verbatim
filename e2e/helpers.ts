@@ -28,9 +28,10 @@ export async function watch(page: Page) {
   };
 }
 
-/** Put the CLI's transcript of the fixture into the history, as if the page had made it. */
-export async function seedDoc(page: Page, id = "e2e-talk") {
+/** Put the CLI's transcript of the fixture into the history, as if the page had made it. `confidence`: of some segments, by index. */
+export async function seedDoc(page: Page, id = "e2e-talk", confidence: Record<number, number> = {}) {
   const exported = JSON.parse(await readFile(fixture("talk.json"), "utf8"));
+  for (const [i, c] of Object.entries(confidence)) exported.transcript.segments[i].confidence = c;
   await page.evaluate(
     async ({ id, exported }) => {
       const db = await new Promise<IDBDatabase>((resolve, reject) => {

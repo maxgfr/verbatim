@@ -19,7 +19,7 @@ pub use ranges::{Range, complement, keeps, merge, resolve, total};
 pub use spec::{parse_range, parse_seconds};
 pub use time::{format_clock, parse_duration, parse_time};
 pub use transcript::{
-    DEFAULT_FILLERS, Piece, Transcript, fillers, fillers_in, find_text, join_words, remap,
+    DEFAULT_FILLERS, Piece, Transcript, UNSURE, fillers, fillers_in, find_text, join_words, remap,
     segments_from_words, silences, sync_words, words_from_segments,
 };
 

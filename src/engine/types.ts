@@ -1,6 +1,15 @@
-import type { Transcript } from "llm-connect";
+import type { Transcript as Heard, TranscriptPiece } from "llm-connect";
 
-export type { Transcript, TranscriptPiece } from "llm-connect";
+export type { TranscriptPiece } from "llm-connect";
+
+/** A stretch of the text. `confidence` is how sure the model was of it, 0 to 1, until it is corrected. */
+export interface Segment extends TranscriptPiece {
+  confidence?: number;
+}
+
+export interface Transcript extends Heard {
+  segments: Segment[];
+}
 
 export interface Chapter {
   start: number;

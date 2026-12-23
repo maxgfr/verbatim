@@ -79,7 +79,7 @@ enum Command {
         /// Words with their times instead of segments.
         #[arg(long)]
         words: bool,
-        /// JSON lines: {"n", "start", "end", "text"}.
+        /// JSON lines: {"n", "start", "end", "text"}, and "confidence" (0 to 1) when the model gives it.
         #[arg(long)]
         json: bool,
         /// Use this transcript instead of the cached one or a new one.
@@ -360,6 +360,36 @@ fn note(quiet: bool, msg: impl AsRef<str>) {
     if !quiet {
         eprintln!("{}", msg.as_ref());
     }
+}
+
+/// What to check by ear: the segments the model was not sure of, where it may have written words
+/// nobody said. They stay in the text.
+fn unsure_note(t: &Transcript) -> Option<String> {
+    let unsure: Vec<&Piece> = t.segments.iter().filter(|s| s.unsure()).collect();
+    let (count, rest) = (unsure.len(), unsure.len().saturating_sub(5));
+    let first: Vec<String> = unsure
+        .iter()
+        .take(5)
+        .map(|s| {
+            format!(
+                "\n  {}  {}",
+                format_clock(s.start, false),
+                s.text.trim().replace('\n', " ")
+            )
+        })
+        .collect();
+    (count > 0).then(|| {
+        format!(
+            "The model was not sure of {count} segment{}, to check by ear:{}{}",
+            if count == 1 { "" } else { "s" },
+            first.concat(),
+            if rest > 0 {
+                format!("\n  and {rest} more (verbatim segments marks them)")
+            } else {
+                String::new()
+            }
+        )
+    })
 }
 
 fn read_transcript(path: &Path) -> Result<ExportDoc> {
@@ -713,9 +743,9 @@ fn joined_transcript(parts: &[(Transcript, f64)], duration: f64) -> Transcript {
         pieces
             .iter()
             .map(|p| Piece {
-                text: p.text.clone(),
                 start: p.start + by,
                 end: p.end + by,
+                ..p.clone()
             })
             .collect()
     };
@@ -973,18 +1003,18 @@ fn shell_quote(s: &str) -> String {
 fn print_pieces(pieces: &[(usize, &Piece)], json: bool) -> Result<()> {
     for (n, p) in pieces {
         if json {
-            println!(
-                "{}",
-                serde_json::to_string(
-                    &json!({ "n": n, "start": p.start, "end": p.end, "text": p.text })
-                )?
-            );
+            let mut line = json!({ "n": n, "start": p.start, "end": p.end, "text": p.text });
+            if let Some(c) = p.confidence {
+                line["confidence"] = json!(c);
+            }
+            println!("{}", serde_json::to_string(&line)?);
         } else {
             println!(
-                "{n:>4}  {} – {}  {}",
+                "{n:>4}  {} – {}  {}{}",
                 format_clock(p.start, true),
                 format_clock(p.end, true),
-                p.text.trim()
+                p.text.trim(),
+                if p.unsure() { "  (unsure)" } else { "" }
             );
         }
     }
@@ -1040,6 +1070,9 @@ fn run(cli: Cli) -> Result<()> {
             }
             for (input, p) in inputs.iter().zip(&paths) {
                 let t = transcript_for(&input.path, None, no_cache, &speech, quiet)?;
+                if let Some(warning) = unsure_note(&t) {
+                    note(quiet, format!("{}: {warning}", input.path.display()));
+                }
                 write_exports(&doc_for(&input.path, t), &formats, p.as_ref(), quiet)?;
             }
             Ok(())
@@ -1651,6 +1684,37 @@ mod tests {
     }
 
     #[test]
+    fn segments_the_model_was_unsure_of_are_named() {
+        let segment = |text: &str, start: f64, confidence: Option<f64>| Piece {
+            text: text.into(),
+            start,
+            end: start + 1.0,
+            confidence,
+        };
+        let mut t = Transcript {
+            text: String::new(),
+            language: None,
+            duration: None,
+            segments: vec![
+                segment("Hello.", 1.0, Some(0.9)),
+                segment("Bye.", 3.0, None),
+            ],
+            words: vec![],
+            word_timings: "estimated".into(),
+        };
+        assert_eq!(unsure_note(&t), None);
+        t.segments
+            .push(segment("Welcome to the channel.", 65.0, Some(0.3)));
+        let said = unsure_note(&t).unwrap();
+        assert!(said.contains("1 segment, to check"), "{said}");
+        assert!(said.contains("1:05  Welcome to the channel."), "{said}");
+        t.segments
+            .extend((0..7).map(|i| segment("Mm.", 70.0 + f64::from(i), Some(0.1))));
+        assert!(unsure_note(&t).unwrap().contains("8 segments, to check"));
+        assert!(unsure_note(&t).unwrap().contains("and 3 more"));
+    }
+
+    #[test]
     fn joined_transcripts_are_shifted() {
         let t = |text: &str| Transcript {
             text: text.into(),
@@ -1660,6 +1724,7 @@ mod tests {
                 text: text.into(),
                 start: 1.0,
                 end: 2.0,
+                ..Piece::default()
             }],
             words: vec![],
             word_timings: "estimated".into(),

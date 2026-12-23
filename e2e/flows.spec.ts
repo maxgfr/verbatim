@@ -71,3 +71,26 @@ test("every export format downloads, and the transcript can be corrected", async
   }
   await w.assertClean();
 });
+
+test("a segment the model was not sure of is marked until it is corrected", async ({ page }) => {
+  const seen = await watch(page);
+  await page.goto("./");
+  const id = await seedDoc(page, "e2e-unsure", { 0: 0.95, 2: 0.31 });
+  await page.goto(`./#/t/${id}`);
+  await page.reload();
+  const track = page.locator(".track").nth(2);
+  await expect(page.getByText("The model was not sure of 1 segment")).toBeVisible();
+  await expect(page.getByText("unsure", { exact: true })).toHaveCount(1);
+  await expect(track.getByText("unsure", { exact: true })).toBeVisible();
+  // The text is all there.
+  await expect(track).toContainText("nous allons parler");
+  await page.getByRole("button", { name: "Go to it" }).click();
+  await expect(track).toBeInViewport();
+  await page.getByRole("button", { name: "Correct segment 3", exact: true }).click();
+  await page.getByRole("textbox", { name: "Text of segment 3" }).fill("Aujourd'hui, le prix des logiciels.");
+  await page.keyboard.press("Enter");
+  await expect(track).toContainText("le prix des logiciels");
+  await expect(page.getByText("unsure", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("The model was not sure")).toHaveCount(0);
+  await seen.assertClean();
+});

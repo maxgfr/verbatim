@@ -1146,6 +1146,13 @@ textarea:focus-visible {
   cursor: pointer;
 }
 
+.unsure {
+  grid-column: 3;
+  grid-row: 2;
+  color: var(--warn);
+  font-size: var(--s-small);
+}
+
 .w {
   border-radius: 0;
   transition: color 120ms var(--ease);

@@ -80,7 +80,7 @@ async function soundStart(file: File, decoded: number): Promise<number> {
   }
 }
 
-const later = (pieces: TranscriptPiece[], by: number) => (by ? pieces.map((p) => ({ ...p, start: p.start + by, end: p.end + by })) : pieces);
+const later = <P extends TranscriptPiece>(pieces: P[], by: number): P[] => (by ? pieces.map((p) => ({ ...p, start: p.start + by, end: p.end + by })) : pieces);
 
 function runWorker(engine: Exclude<Engine, { kind: "cloud" }>, samples: Float32Array, lead: number, language: string | undefined, onStage: (s: Stage) => void, signal: AbortSignal): Promise<Transcript> {
   const duration = samples.length / 16_000;

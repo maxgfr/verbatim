@@ -303,6 +303,7 @@ mod tests {
             text: text.into(),
             start,
             end,
+            ..Piece::default()
         };
         ExportDoc {
             name: "interview.mp4".into(),
@@ -344,6 +345,7 @@ mod tests {
             text: "Oui".into(),
             start: 1.5,
             end: 1.52,
+            ..Piece::default()
         };
         d.transcript.segments[3].start = 1.6;
         let vtt = render(&d, Format::Vtt);

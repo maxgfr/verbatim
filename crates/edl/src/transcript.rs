@@ -7,11 +7,27 @@
 use crate::ranges::{Range, merge};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Piece {
     pub text: String,
     pub start: f64,
     pub end: f64,
+    /// For a segment: how sure the model was of it, 0 to 1. Unknown for a corrected segment, and
+    /// for models that do not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+}
+
+/// Under this, a segment is reported as unsure. The site has the same limit (`UNSURE` in
+/// src/engine/confidence.ts, with what it was measured on).
+pub const UNSURE: f64 = 0.5;
+
+impl Piece {
+    /// Whether the model was not sure of it: a short or unclear clip can come back as a sentence
+    /// nobody said, worded as well as the others.
+    pub fn unsure(&self) -> bool {
+        self.confidence.is_some_and(|c| c < UNSURE)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -193,6 +209,7 @@ pub fn segments_from_words(words: &[Piece], pause: f64, max_words: usize) -> Vec
                 text: join_words(cur.iter().map(|w| w.text.as_str())),
                 start: first.start,
                 end: last.end,
+                ..Piece::default()
             });
         }
         cur.clear();
@@ -245,6 +262,7 @@ fn words_from_tokens<'a>(
                 text: w.to_string(),
                 start: at,
                 end: at + len,
+                ..Piece::default()
             };
             at += len;
             piece
@@ -356,6 +374,7 @@ fn retime(text: &str, said: &[Piece], segment: &Piece) -> Vec<Piece> {
             text: new[i].clone(),
             start: said[j].start,
             end: said[j].end,
+            ..Piece::default()
         });
         (i, j) = (i + 1, j + 1);
     }
@@ -408,9 +427,9 @@ fn remap_pieces(pieces: &[Piece], delete: &[Range]) -> Vec<Piece> {
             let (start, end) = (shift(p.start, delete), shift(p.end, delete));
             // A piece that lies entirely inside a cut is gone.
             (end - start > 0.01).then(|| Piece {
-                text: p.text.clone(),
                 start,
                 end,
+                ..p.clone()
             })
         })
         .collect()
@@ -446,6 +465,7 @@ pub fn remap(t: &Transcript, delete: &[Range]) -> Transcript {
                     text,
                     start: shift(first.start, delete),
                     end: shift(last.end, delete),
+                    confidence: s.confidence,
                 })
             })
             .collect()
@@ -475,7 +495,46 @@ mod tests {
             text: text.into(),
             start,
             end,
+            ..Piece::default()
         }
+    }
+
+    #[test]
+    fn an_unsure_segment_stays_so_once_cut_and_written_out() {
+        let t = Transcript {
+            text: "Hello. Thanks for watching.".into(),
+            language: None,
+            duration: Some(4.0),
+            segments: vec![
+                Piece {
+                    confidence: Some(0.94),
+                    ..w("Hello.", 1.0, 1.4)
+                },
+                Piece {
+                    confidence: Some(0.31),
+                    ..w("Thanks for watching.", 2.0, 3.0)
+                },
+                // A corrected segment, or a model that does not say.
+                w("Bye.", 3.2, 3.6),
+            ],
+            words: vec![
+                w("Hello.", 1.0, 1.4),
+                w("Thanks", 2.0, 2.4),
+                w("for", 2.4, 2.6),
+                w("watching.", 2.6, 3.0),
+                w("Bye.", 3.2, 3.6),
+            ],
+            word_timings: "exact".into(),
+        };
+        let cut = remap(&t, &[Range::new(0.0, 0.5)]);
+        let back: Transcript = serde_json::from_str(&serde_json::to_string(&cut).unwrap()).unwrap();
+        let unsure: Vec<bool> = back.segments.iter().map(Piece::unsure).collect();
+        assert_eq!(unsure, [false, true, false]);
+        assert!(
+            !serde_json::to_string(&back.words)
+                .unwrap()
+                .contains("confidence")
+        );
     }
 
     #[test]
@@ -705,6 +764,7 @@ mod tests {
             text: text.into(),
             start,
             end,
+            ..Piece::default()
         };
         let words = [
             word("de", 0.0, 0.2),

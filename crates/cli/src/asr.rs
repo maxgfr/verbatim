@@ -352,6 +352,8 @@ fn parakeet(samples: Vec<f32>, quiet: bool) -> Result<Transcript> {
                         text: t.text.trim().to_string(),
                         start: offset + f64::from(t.start),
                         end: offset + f64::from(t.end),
+                        // parakeet-rs keeps the scores of its tokens to itself.
+                        confidence: None,
                     }),
             );
             // Live: what this stretch said, above the progress bar.
@@ -423,8 +425,9 @@ impl Canary {
             .with_context(|| format!("Canary has no {token} token"))
     }
 
-    /// Greedy decoding of the transcription task for one phrase, without timestamps.
-    fn text(&mut self, samples: &[f32], language: &str) -> Result<String> {
+    /// Greedy decoding of the transcription task for one phrase, without timestamps: its text,
+    /// and how sure the model was of it (0 to 1).
+    fn text(&mut self, samples: &[f32], language: &str) -> Result<(String, Option<f64>)> {
         let (features, frames) = mel::features(samples, SAMPLE_RATE, 128);
         let mut enc = self.encoder.run(parakeet_rs::ort::inputs!(
             "audio_signal" => Tensor::from_array(([1usize, 128, frames], features))?,
@@ -499,7 +502,7 @@ impl Canary {
             if next == end {
                 break;
             }
-            if !starting {
+            if !starting || !forced {
                 scores.push(score);
             }
             tokens.push(next);
@@ -524,11 +527,16 @@ impl Canary {
         };
         let confidence = scores.iter().sum::<f32>() / scores.len().max(1) as f32;
         Ok(if forced && !believable(&text, confidence) {
-            String::new()
+            (String::new(), None)
         } else {
-            text
+            (text, (!scores.is_empty()).then(|| probability(confidence)))
         })
     }
+}
+
+/// A mean log-probability as a confidence, to three decimals.
+fn probability(mean: f32) -> f64 {
+    (f64::from(mean).exp() * 1000.0).round() / 1000.0
 }
 
 /// The highest score, leaving `skip` out.
@@ -598,7 +606,7 @@ fn canary(samples: &[f32], language: &str, quiet: bool) -> Result<Transcript> {
             (span.start * rate) as usize,
             ((span.end * rate).ceil() as usize).min(samples.len()),
         );
-        let text = model
+        let (text, confidence) = model
             .text(&samples[a..b], language)
             .context("Canary failed")?;
         if !text.is_empty() {
@@ -606,6 +614,7 @@ fn canary(samples: &[f32], language: &str, quiet: bool) -> Result<Transcript> {
                 text,
                 start: span.speech_start,
                 end: span.speech_end,
+                confidence,
             };
             live(&bar, &piece);
             segments.push(piece);
@@ -724,6 +733,17 @@ mod tests {
             ),
             "a loop"
         );
+    }
+
+    #[test]
+    fn a_phrase_the_model_was_unsure_of_is_unsure() {
+        let piece = |mean: f32| Piece {
+            confidence: Some(probability(mean)),
+            ..Piece::default()
+        };
+        assert!(piece(-0.8).unsure());
+        assert!(!piece(-0.6).unsure());
+        assert_eq!(probability(0.0), 1.0);
     }
 
     #[test]

@@ -21,6 +21,8 @@ Install: `brew install maxgfr/tap/verbatim` (pulls ffmpeg). Check with `verbatim
 3. **Find** what the user means: `verbatim segments talk.mp4 --lang fr` lists numbered, timed segments
    (`--grep word`, `--from 10:00 --to 12:00`, `--words` for word times, `--json` for JSON lines). Read
    them yourself: speech recognition misspells names ("l'Itos" for Lighthouse), so match by meaning.
+   A segment marked `(unsure)` (`"confidence"` in the JSON) may hold words nobody said: tell the user
+   before you rely on it.
 4. **Plan**: run the `cut` command with `--dry-run` and show the user the cuts, with the text of the
    segments they remove when the request was about content. Fix the plan if they object.
 5. **Apply**: the same command without `--dry-run`. The source is never modified; the result goes to `-o`.

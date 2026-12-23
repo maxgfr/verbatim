@@ -1,5 +1,12 @@
 import { cutList, type Range } from "../edl/index.ts";
-import type { Doc } from "./types.ts";
+import type { Doc, Segment } from "./types.ts";
+
+/** A segment as someone corrected it: how sure the model was no longer matters. */
+export function corrected(segment: Segment, text: string): Segment {
+  const next = { ...segment, text };
+  delete next.confidence;
+  return next;
+}
 
 /** The document with each segment that still reads `from[i]` now reading `to[i]`: what was typed since stays. */
 export function replaceTexts(doc: Doc, from: string[], to: string[]): Doc {

@@ -7,7 +7,8 @@
 import { joinWords } from "llm-connect";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cutList, type Range, syncWords } from "./edl/index.ts";
-import { revertCuts, without } from "./engine/corrections.ts";
+import { isUnsure } from "./engine/confidence.ts";
+import { corrected, revertCuts, without } from "./engine/corrections.ts";
 import { ExportPanel } from "./export-panel.tsx";
 import { type Change, getDoc, media, updateDoc, useDocs, useDocsReady } from "./engine/store.ts";
 import { clock } from "./engine/time.ts";
@@ -236,7 +237,7 @@ export function Editor({ id }: { id: string }) {
         if (d.transcript.segments[i]?.start !== start) return d;
         const shown = view ? d.translations?.[view] : undefined;
         if (view && shown) return { ...d, translations: { ...d.translations, [view]: d.transcript.segments.map((s, j) => (j === i ? value : (shown[j] ?? s.text))) } };
-        return { ...d, transcript: { ...d.transcript, segments: d.transcript.segments.map((x, j) => (j === i ? { ...x, text: value } : x)) } };
+        return { ...d, transcript: { ...d.transcript, segments: d.transcript.segments.map((x, j) => (j === i ? corrected(x, value) : x)) } };
       });
     },
     [id, update, view],
@@ -362,6 +363,7 @@ export function Editor({ id }: { id: string }) {
                   : <span data-s={i} onClick={() => getSelection()?.isCollapsed !== false && seek(s.start)}>{text}</span>}
               </p>
             )}
+            {isUnsure(s) && editing !== i ? <span className="unsure">{t("unsure", "incertain")}</span> : null}
             <div className="track-actions">
               <button type="button" className="icon-button" onClick={() => setEditing(i)} aria-label={t(`Correct segment ${i + 1}`, `Corriger le segment ${i + 1}`)}>
                 <Icon name="edit" size={16} />
@@ -399,6 +401,13 @@ export function Editor({ id }: { id: string }) {
     );
   }
 
+  const unsure = segments.flatMap((s, i) => (isUnsure(s) ? [i] : []));
+  // The next one after where the media is, then back to the first.
+  const hearUnsure = () => {
+    const i = unsure.find((k) => segments[k]!.start > time + 0.05) ?? unsure[0]!;
+    seek(segments[i]!.start);
+    list.current?.querySelector(`[data-s="${i}"]`)?.scrollIntoView({ block: "center" });
+  };
   const matches = q ? segments.filter((s, i) => (translation?.[i] ?? s.text).toLowerCase().includes(q)).length : 0;
   const isVideo = file ? file.type.startsWith("video/") || /\.(mp4|mov|webm|mkv)$/i.test(file.name) : false;
   const removed = cuts.reduce((n, [a, b]) => n + b - a, 0);
@@ -478,6 +487,19 @@ export function Editor({ id }: { id: string }) {
             {clock(duration)}
             {doc.transcript.language ? ` · ${languageLabel(doc.transcript.language, lang)}` : ""} · {doc.engine} · {segments.length} {t("segments", "segments")}
           </p>
+          {unsure.length ? (
+            <p className="unsure-note note">
+              <span className="warn">
+                {unsure.length === 1
+                  ? t("The model was not sure of 1 segment, marked “unsure”.", "Le modèle n'était pas sûr d'un segment, marqué « incertain ».")
+                  : t(`The model was not sure of ${unsure.length} segments, marked “unsure”.`, `Le modèle n'était pas sûr de ${unsure.length} segments, marqués « incertain ».`)}
+              </span>{" "}
+              {t("It may have written words nobody said: listen, then correct.", "Il a pu écrire des mots que personne n'a dits : écoutez, puis corrigez.")}{" "}
+              <button type="button" className="link" onClick={hearUnsure}>
+                {unsure.length === 1 ? t("Go to it", "Y aller") : t("Go to the next one", "Aller au suivant")}
+              </button>
+            </p>
+          ) : null}
           <Retranscribe doc={doc} file={file} update={update} />
         </header>
         {doc.summary ? (
