@@ -3,7 +3,7 @@
 // swapping the segment texts and keeping their times.
 
 import { strToU8, zipSync } from "fflate";
-import { type ExportDoc, type Format, render } from "../edl/index.ts";
+import { type ExportDoc, type Format, render, syncWords } from "../edl/index.ts";
 import type { Doc } from "./types.ts";
 
 export const FORMATS: { id: Format; ext: string; mime: string; label: string }[] = [
@@ -19,10 +19,12 @@ export const FORMATS: { id: Format; ext: string; mime: string; label: string }[]
 export function exportDoc(doc: Doc, lang?: string): ExportDoc {
   const tr = lang ? doc.translations?.[lang] : undefined;
   const segments = tr ? doc.transcript.segments.map((s, i) => ({ ...s, text: tr[i] ?? s.text })) : doc.transcript.segments;
+  // The JSON's whole text and words follow the corrections too; a translation has no timed words.
+  const transcript = { ...doc.transcript, segments, text: segments.map((s) => s.text.trim()).filter(Boolean).join(" "), language: lang ?? doc.transcript.language };
   return {
     name: doc.name,
     engine: doc.engine,
-    transcript: { ...doc.transcript, segments, language: lang ?? doc.transcript.language },
+    transcript: tr ? { ...transcript, words: [], wordTimings: "none" } : { ...transcript, words: syncWords(transcript) },
     summary: doc.summary,
     chapters: doc.chapters,
   };
