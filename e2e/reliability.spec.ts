@@ -303,6 +303,17 @@ test("a browser that blocks site data still opens the page and transcribes", asy
   await expect(page.locator(".tracklist")).toContainText("Sound of 3 s.");
 });
 
+test("a browser without file handling opens the page and transcribes", async ({ page }) => {
+  await page.addInitScript(() => {
+    Reflect.deleteProperty(window, "launchQueue");
+    Reflect.deleteProperty(Window.prototype, "launchQueue");
+  });
+  await page.goto("./");
+  expect(await page.evaluate(() => "launchQueue" in window)).toBe(false);
+  await pick(page).setInputFiles(wav("firefox.wav", 3));
+  await expect(page.locator(".tracklist")).toContainText("Sound of 3 s.");
+});
+
 test("a correction still being typed is kept when the tab closes", async ({ page }) => {
   await openSeeded(page);
   await page.getByRole("button", { name: "Correct segment 1" }).click({ force: true });

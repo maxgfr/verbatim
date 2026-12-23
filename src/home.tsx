@@ -128,7 +128,8 @@ export function Home() {
   const latest = useRef(add);
   latest.current = add;
   useEffect(() => {
-    launchQueue?.setConsumer(async (p) => {
+    // Through the global object: the bare name throws where the browser has none (Firefox, Safari).
+    globalThis.launchQueue?.setConsumer(async (p) => {
       if (p.files.length) latest.current(await Promise.all(p.files.map((h) => h.getFile())));
     });
   }, []);
