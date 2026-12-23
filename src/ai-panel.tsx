@@ -5,6 +5,8 @@ import { useLlmSettings } from "llm-connect/react";
 import { useEffect, useRef, useState } from "react";
 import { llm, loadLlm } from "./ai/byok.ts";
 import type { EditorApi } from "./editor.tsx";
+import { replaceTexts } from "./engine/corrections.ts";
+import { getDoc } from "./engine/store.ts";
 import { languageLabel, useLang } from "./i18n.ts";
 
 const TARGETS = ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "uk", "ja", "zh", "ar"];
@@ -16,7 +18,6 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState("");
   const [target, setTarget] = useState<string>(lang === "fr" && api.doc.transcript.language !== "en" ? "en" : lang);
-  const [before, setBefore] = useState<string[] | null>(null);
   const abort = useRef<AbortController | null>(null);
   useEffect(() => {
     void loadLlm();
@@ -91,22 +92,20 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
           disabled={!!busy}
           onClick={() =>
             void run("cleanup", async (signal) => {
-              const old = api.doc.transcript.segments.map((x) => x.text);
-              const lines = await (await ai()).cleanUp(api.doc, setProgress, signal);
-              setBefore(old);
-              api.update((d) => ({ ...d, transcript: { ...d.transcript, segments: d.transcript.segments.map((x, i) => ({ ...x, text: lines[i] ?? x.text })) } }));
+              const before = api.doc.transcript.segments.map((x) => x.text);
+              const after = await (await ai()).cleanUp(api.doc, setProgress, signal);
+              api.update((d) => ({ ...replaceTexts(d, before, after), cleanup: { before, after } }));
             })
           }
         >
           {busy === "cleanup" ? t(`Cleaning up… ${Math.round(progress * 100)} %`, `Nettoyage… ${Math.round(progress * 100)} %`) : t("Clean up the text", "Nettoyer le texte")}
         </button>
-        {before && !busy ? (
+        {api.doc.cleanup && !busy ? (
           <button
             type="button"
             className="link"
             onClick={() => {
-              api.update((d) => ({ ...d, transcript: { ...d.transcript, segments: d.transcript.segments.map((x, i) => ({ ...x, text: before[i] ?? x.text })) } }));
-              setBefore(null);
+              api.update((d) => (d.cleanup ? { ...replaceTexts(d, d.cleanup.after, d.cleanup.before), cleanup: undefined } : d));
             }}
           >
             {t("Undo the cleanup", "Annuler le nettoyage")}
@@ -131,6 +130,8 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
           onClick={() =>
             void run("translate", async (signal) => {
               const lines = await (await ai()).translate(api.doc, target, setProgress, signal);
+              // The file was transcribed again meanwhile: these lines are not that text's.
+              if (getDoc(api.doc.id)?.transcript.segments.length !== lines.length) return;
               api.update((d) => ({ ...d, translations: { ...d.translations, [target]: lines } }));
               onShow(target);
             })

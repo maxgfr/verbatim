@@ -1,14 +1,15 @@
 // The work surface: the media and its graduated timeline on one side, the
 // transcript set as a tracklist on the other. The segment that plays is the
 // track that plays; the word that plays is underlined; clicking a word seeks.
-// Words keep the model's timings; a segment's text can be corrected, and then
-// reads as one block.
+// Words keep the model's timings; the words of a corrected segment take those
+// of what was said (edl's syncWords), so it still plays and cuts word by word.
 
 import { joinWords } from "llm-connect";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { cutList, type Range } from "./edl/index.ts";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { cutList, type Range, syncWords } from "./edl/index.ts";
+import { revertCuts, without } from "./engine/corrections.ts";
 import { ExportPanel } from "./export-panel.tsx";
-import { getDoc, media, saveDoc, useDocs } from "./engine/store.ts";
+import { getDoc, media, saveDoc, useDocs, useDocsReady } from "./engine/store.ts";
 import { clock } from "./engine/time.ts";
 import type { Doc, TranscriptPiece } from "./engine/types.ts";
 import { languageLabel, useLang } from "./i18n.ts";
@@ -17,13 +18,18 @@ import { Montage } from "./montage.tsx";
 import { Retranscribe } from "./retranscribe.tsx";
 import { Timeline } from "./timeline.tsx";
 
-const AiPanel = lazy(() => import("./ai-panel.tsx").then((m) => ({ default: m.AiPanel })));
+const AiPanel = lazy(() => import("./ai-panel.tsx").then((m) => ({ default: memo(m.AiPanel) })));
+// The page renders on every frame while the media plays; the panels do not depend on the time.
+const MontagePanel = memo(Montage);
+const Exports = memo(ExportPanel);
+const NONE: never[] = [];
 
 export interface EditorApi {
   doc: Doc;
+  /** The words, following the corrections. */
+  words: TranscriptPiece[];
   file: File | null;
   duration: number;
-  time: number;
   seek: (t: number) => void;
   update: (fn: (d: Doc) => Doc) => void;
   /** Add ranges to the cuts (undoable). */
@@ -67,28 +73,48 @@ const glued = (word: string, prev: string) => /^[,.!?;:)…%]/.test(word) || /['
 
 const inCut = (cuts: Range[], a: number, b: number) => cuts.some(([x, y]) => a >= x - 0.01 && b <= y + 0.01);
 
-type Tab = "montage" | "ai" | "export";
+const TABS = ["montage", "ai", "export"] as const;
+type Tab = (typeof TABS)[number];
 
 export function Editor({ id }: { id: string }) {
   const { t, lang } = useLang();
   const docs = useDocs();
-  const stored = docs.find((d) => d.id === id);
+  const ready = useDocsReady();
+  const doc = docs.find((d) => d.id === id);
   const [file, setFile] = useState<File | null>(() => media.get(id) ?? null);
   const [time, setTime] = useState(0);
   const [tab, setTab] = useState<Tab>("montage");
+  const [opened, setOpened] = useState<Set<Tab>>(new Set(["montage"]));
+  const openTab = (k: Tab) => {
+    setTab(k);
+    setOpened((o) => new Set(o).add(k));
+  };
+  const onTabKey = (e: React.KeyboardEvent) => {
+    const i = TABS.indexOf(tab);
+    const to = { ArrowRight: (i + 1) % TABS.length, ArrowLeft: (i + TABS.length - 1) % TABS.length, Home: 0, End: TABS.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    openTab(TABS[to]!);
+    document.getElementById(`tab-${TABS[to]}`)?.focus();
+  };
   const [view, setView] = useState<string>("");
   const [editing, setEditing] = useState<number | null>(null);
   const [query, setQuery] = useState("");
   const [hasSelection, setHasSelection] = useState(false);
   const [preview, setPreview] = useState(false);
-  const [mismatch, setMismatch] = useState(false);
-  const history = useRef<Range[][]>([]);
+  const history = useRef<{ before: Range[]; after: Range[] }[]>([]);
   const player = useRef<HTMLVideoElement & HTMLAudioElement>(null);
   const list = useRef<HTMLOListElement>(null);
   const url = useMemo(() => (file ? URL.createObjectURL(file) : null), [file]);
   useEffect(() => () => void (url && URL.revokeObjectURL(url)), [url]);
 
-  const doc = stored;
+  // Another file than the one transcribed: its times, and its length, are not this transcript's.
+  const mismatch = !!file && !!doc && (file.name !== doc.name || file.size !== doc.size);
+  const attach = (f: File | undefined) => {
+    if (!f) return;
+    media.set(id, f);
+    setFile(f);
+  };
   const update = useCallback(
     (fn: (d: Doc) => Doc) => {
       // The store's latest copy, not this render's: several updates may land before the next render.
@@ -98,10 +124,11 @@ export function Editor({ id }: { id: string }) {
     [id],
   );
 
-  const segments = doc?.transcript.segments ?? [];
-  const words = doc?.transcript.words ?? [];
+  const transcript = doc?.transcript;
+  const segments = transcript?.segments ?? NONE;
+  const words = useMemo(() => (transcript ? syncWords(transcript) : NONE), [transcript]);
   const duration = doc?.transcript.duration ?? segments.at(-1)?.end ?? 0;
-  const cuts = (doc?.cuts ?? []) as Range[];
+  const cuts = (doc?.cuts ?? NONE) as Range[];
   const chapters = useMemo(() => [...(doc?.chapters ?? [])].sort((a, b) => a.start - b.start), [doc?.chapters]);
   const translation = view ? doc?.translations?.[view] : undefined;
 
@@ -128,14 +155,14 @@ export function Editor({ id }: { id: string }) {
   // and "the last 3 seconds" counts from the real end.
   useEffect(() => {
     const p = player.current;
-    if (!p) return;
+    if (!p || mismatch) return;
     const onMeta = () => {
       if (Number.isFinite(p.duration) && p.duration > duration + 0.05) update((d) => ({ ...d, transcript: { ...d.transcript, duration: p.duration } }));
     };
     p.addEventListener("loadedmetadata", onMeta);
     if (p.readyState >= 1) onMeta();
     return () => p.removeEventListener("loadedmetadata", onMeta);
-  }, [url, duration, update]);
+  }, [url, mismatch, duration, update]);
 
   // Follow playback: smooth while playing, skipping the cuts in preview.
   useEffect(() => {
@@ -186,8 +213,9 @@ export function Editor({ id }: { id: string }) {
   const setCuts = useCallback(
     (ranges: Range[]) => {
       update((d) => {
-        history.current.push((d.cuts ?? []) as Range[]);
-        return { ...d, cuts: cutList(ranges, duration).delete };
+        const next = cutList(ranges, duration).delete;
+        history.current.push({ before: (d.cuts ?? []) as Range[], after: next });
+        return { ...d, cuts: next };
       });
     },
     [duration, update],
@@ -195,18 +223,33 @@ export function Editor({ id }: { id: string }) {
   const addCuts = useCallback(
     (ranges: Range[]) => {
       update((d) => {
-        history.current.push((d.cuts ?? []) as Range[]);
-        return { ...d, cuts: cutList([...((d.cuts ?? []) as Range[]), ...ranges], duration).delete };
+        const old = (d.cuts ?? []) as Range[];
+        const next = cutList([...old, ...ranges], duration).delete;
+        // Nothing new to cut (the same button twice): nothing to undo either.
+        if (JSON.stringify(next) !== JSON.stringify(old)) history.current.push({ before: old, after: next });
+        return { ...d, cuts: next };
       });
     },
     [duration, update],
   );
-  const undo = history.current.length
-    ? () => {
-        const prev = history.current.pop() ?? [];
-        update((d) => ({ ...d, cuts: prev }));
-      }
-    : null;
+  const undoCut = useCallback(() => {
+    const last = history.current.pop();
+    // A second click before the button is gone: nothing left to undo, and no cut to lose.
+    if (last) update((d) => ({ ...d, cuts: revertCuts((d.cuts ?? []) as Range[], last.before, last.after, duration) }));
+  }, [duration, update]);
+  const undo = history.current.length ? undoCut : null;
+
+  /** A segment's text as corrected, in the language on screen. */
+  const correct = useCallback(
+    (i: number, value: string) => {
+      update((d) => {
+        const shown = view ? d.translations?.[view] : undefined;
+        if (view && shown) return { ...d, translations: { ...d.translations, [view]: d.transcript.segments.map((s, j) => (j === i ? value : (shown[j] ?? s.text))) } };
+        return { ...d, transcript: { ...d.transcript, segments: d.transcript.segments.map((x, j) => (j === i ? { ...x, text: value } : x)) } };
+      });
+    },
+    [update, view],
+  );
 
   /** The selected words as a range, or null. */
   const selectionRange = useCallback((): Range | null => {
@@ -261,7 +304,100 @@ export function Editor({ id }: { id: string }) {
     return () => removeEventListener("keydown", onKey);
   });
 
-  if (!doc) {
+  const q = query.trim().toLowerCase();
+  const language = transcript?.language;
+  // Built once per change, not once per frame: an hour of speech is ten thousand words.
+  const tracks = useMemo(() => {
+    const chapterAt = (i: number) => chapters.filter((c) => c.start <= segments[i]!.start && (i === 0 || c.start > segments[i - 1]!.start));
+    return segments.map((s, i) => {
+      const row = rows[i]!;
+      const text = translation?.[i] ?? s.text;
+      const hidden = q && !text.toLowerCase().includes(q);
+      const segCut = inCut(cuts, s.start, s.end);
+      return (
+        <li key={i} data-s={i} className={`track${i === playingSeg ? " playing" : ""}${segCut ? " cut" : ""}${hidden ? " dim" : ""}`} aria-current={i === playingSeg ? "true" : undefined}>
+          {chapterAt(i).map((c) => (
+            <h3 key={c.start} className="chapter-head">
+              <button type="button" className="time num" onClick={() => seek(c.start)}>
+                {clock(c.start)}
+              </button>
+              {c.title}
+            </h3>
+          ))}
+          <div className="track-row">
+            <span className="track-no num" aria-hidden="true">
+              {i === playingSeg ? <Icon name="play" size={12} /> : i + 1}
+            </span>
+            <button type="button" className="time num" onClick={() => seek(s.start)} aria-label={t(`Play from ${clock(s.start)}`, `Lire depuis ${clock(s.start)}`)}>
+              {clock(s.start)}
+            </button>
+            {editing === i ? (
+              <textarea
+                className="track-edit"
+                defaultValue={text}
+                rows={Math.max(2, Math.ceil(text.length / 60))}
+                aria-label={t(`Text of segment ${i + 1}`, `Texte du segment ${i + 1}`)}
+                // oxlint-disable-next-line jsx-a11y/no-autofocus
+                autoFocus
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    // Given up: leaving the field must not keep it.
+                    e.currentTarget.value = text;
+                    setEditing(null);
+                  }
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }}
+                onBlur={(e) => {
+                  const value = e.currentTarget.value.trim();
+                  if (value !== text.trim()) correct(i, value);
+                  setEditing(null);
+                }}
+              />
+            ) : (
+              <p className="track-text" lang={(translation && view) || language}>
+                {!translation && row.intact
+                  ? row.own.map((w, k) => {
+                      const n = row.first + k;
+                      return (
+                        <span key={n} data-w={n} className={`w${!segCut && inCut(cuts, w.start, w.end) ? " cut" : ""}${q && w.text.toLowerCase().includes(q) ? " hit" : ""}`} onClick={() => getSelection()?.isCollapsed !== false && seek(w.start)}>
+                          {k && !glued(w.text, row.own[k - 1]!.text) ? " " : ""}
+                          {w.text}
+                        </span>
+                      );
+                    })
+                  : <span data-s={i} onClick={() => getSelection()?.isCollapsed !== false && seek(s.start)}>{text}</span>}
+              </p>
+            )}
+            <div className="track-actions">
+              <button type="button" className="icon-button" onClick={() => setEditing(i)} aria-label={t(`Correct segment ${i + 1}`, `Corriger le segment ${i + 1}`)}>
+                <Icon name="edit" size={16} />
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-pressed={segCut}
+                onClick={() => (segCut ? setCuts(without(cuts, s.start, s.end)) : addCuts([[s.start, s.end]]))}
+                aria-label={segCut ? t(`Keep segment ${i + 1}`, `Garder le segment ${i + 1}`) : t(`Cut segment ${i + 1}`, `Couper le segment ${i + 1}`)}
+              >
+                <Icon name={segCut ? "undo" : "cut"} size={16} />
+              </button>
+            </div>
+          </div>
+        </li>
+      );
+    });
+  }, [segments, rows, translation, q, cuts, chapters, editing, playingSeg, view, language, t, seek, setCuts, addCuts, correct]);
+  const api: EditorApi | null = useMemo(
+    () => (doc ? { doc, words, file, duration, seek, update, addCuts, setCuts, undo, preview, setPreview } : null),
+    [doc, words, file, duration, seek, update, addCuts, setCuts, undo, preview],
+  );
+
+  if (!doc || !api) {
+    // Not read yet is not missing.
+    if (!ready) return <div className="page narrow" aria-busy="true" />;
     return (
       <div className="page narrow">
         <h1>{t("Transcript not found", "Transcription introuvable")}</h1>
@@ -272,11 +408,8 @@ export function Editor({ id }: { id: string }) {
     );
   }
 
-  const q = query.trim().toLowerCase();
   const matches = q ? segments.filter((s, i) => (translation?.[i] ?? s.text).toLowerCase().includes(q)).length : 0;
-  const api: EditorApi = { doc, file, duration, time, seek, update, addCuts, setCuts, undo, preview, setPreview };
   const isVideo = file ? file.type.startsWith("video/") || /\.(mp4|mov|webm|mkv)$/i.test(file.name) : false;
-  const chapterAt = (i: number) => chapters.filter((c) => c.start <= segments[i]!.start && (i === 0 || c.start > segments[i - 1]!.start));
   const removed = cuts.reduce((n, [a, b]) => n + b - a, 0);
 
   return (
@@ -294,25 +427,33 @@ export function Editor({ id }: { id: string }) {
               <span>{t(`Open ${doc.name} again to play it and render edits. Its transcript is kept; the file never was.`, `Rouvrez ${doc.name} pour le lire et exporter le montage. La transcription est conservée, le fichier ne l'a jamais été.`)}</span>
               <input
                 type="file"
-                accept="audio/*,video/*"
-                onChange={(e) => {
-                  const f = e.currentTarget.files?.[0];
-                  if (!f) return;
-                  setMismatch(f.name !== doc.name || f.size !== doc.size);
-                  media.set(doc.id, f);
-                  setFile(f);
-                }}
+                accept="audio/*,video/*,.mkv,.mov,.m4a,.opus,.flac"
+                onChange={(e) => attach(e.currentTarget.files?.[0])}
               />
-              {mismatch ? <span className="warn">{t("This is not the same file: times may not match.", "Ce n'est pas le même fichier : les temps peuvent ne pas correspondre.")}</span> : null}
             </label>
           )}
         </div>
+        {mismatch ? (
+          <p className="mismatch note" role="alert">
+            <span className="warn">{t("This is not the same file: times may not match.", "Ce n'est pas le même fichier : les temps peuvent ne pas correspondre.")}</span>{" "}
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                media.delete(id);
+                setFile(null);
+              }}
+            >
+              {t("Choose another file", "Choisir un autre fichier")}
+            </button>
+          </p>
+        ) : null}
         <Timeline duration={duration} time={time} cuts={cuts} chapters={chapters} onSeek={seek} />
         <p className="deck-meta num">
           {clock(time)} / {clock(duration)}
           {cuts.length ? <> · {t(`${clock(duration - removed)} after cuts`, `${clock(duration - removed)} après coupes`)}</> : null}
         </p>
-        <div className="tabs" role="tablist" aria-label={t("Tools", "Outils")}>
+        <div className="tabs" role="tablist" aria-label={t("Tools", "Outils")} onKeyDown={onTabKey}>
           {(
             [
               ["montage", t("Edit", "Montage")],
@@ -320,20 +461,23 @@ export function Editor({ id }: { id: string }) {
               ["export", t("Export", "Exporter")],
             ] as const
           ).map(([k, label]) => (
-            <button key={k} type="button" role="tab" id={`tab-${k}`} aria-selected={tab === k} aria-controls={`panel-${k}`} tabIndex={tab === k ? 0 : -1} onClick={() => setTab(k)}>
+            <button key={k} type="button" role="tab" id={`tab-${k}`} aria-selected={tab === k} aria-controls={`panel-${k}`} tabIndex={tab === k ? 0 : -1} onClick={() => openTab(k)}>
               {label}
             </button>
           ))}
         </div>
-        <div className="panel" role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`}>
-          {tab === "montage" ? <Montage api={api} /> : null}
-          {tab === "ai" ? (
-            <Suspense fallback={null}>
-              <AiPanel api={api} onShow={setView} />
-            </Suspense>
-          ) : null}
-          {tab === "export" ? <ExportPanel api={api} /> : null}
-        </div>
+        {/* A panel left aside stays: an export or a translation under way keeps its progress and its Stop button. */}
+        {TABS.filter((k) => k === tab || opened.has(k)).map((k) => (
+          <div key={k} className="panel" role="tabpanel" id={`panel-${k}`} aria-labelledby={`tab-${k}`} hidden={k !== tab}>
+            {k === "montage" ? <MontagePanel api={api} /> : null}
+            {k === "ai" ? (
+              <Suspense fallback={null}>
+                <AiPanel api={api} onShow={setView} />
+              </Suspense>
+            ) : null}
+            {k === "export" ? <Exports api={api} /> : null}
+          </div>
+        ))}
       </div>
 
       <section className="sheet" aria-labelledby="doc-title">
@@ -373,87 +517,14 @@ export function Editor({ id }: { id: string }) {
               </select>
             </label>
           ) : null}
-          <button type="button" className="secondary small" disabled={!hasSelection} onClick={cutSelection} title={t("Select words in the transcript, then cut them (Delete key)", "Sélectionnez des mots, puis coupez-les (touche Suppr)")}>
+          <button type="button" className="secondary small" disabled={!hasSelection} onPointerDown={(e) => e.preventDefault()} onClick={cutSelection} title={t("Select words in the transcript, then cut them (Delete key)", "Sélectionnez des mots, puis coupez-les (touche Suppr)")}>
             <Icon name="cut" size={16} /> {t("Cut selection", "Couper la sélection")}
           </button>
         </div>
 
         {segments.length ? (
           <ol className="tracklist" ref={list} onMouseEnter={() => (follow.current = false)} onMouseLeave={() => (follow.current = true)}>
-            {segments.map((s, i) => {
-              const row = rows[i]!;
-              const text = translation?.[i] ?? s.text;
-              const hidden = q && !text.toLowerCase().includes(q);
-              const segCut = inCut(cuts, s.start, s.end);
-              return (
-                <li key={i} data-s={i} className={`track${i === playingSeg ? " playing" : ""}${segCut ? " cut" : ""}${hidden ? " dim" : ""}`} aria-current={i === playingSeg ? "true" : undefined}>
-                  {chapterAt(i).map((c) => (
-                    <h3 key={c.start} className="chapter-head">
-                      <button type="button" className="time num" onClick={() => seek(c.start)}>
-                        {clock(c.start)}
-                      </button>
-                      {c.title}
-                    </h3>
-                  ))}
-                  <div className="track-row">
-                    <span className="track-no num" aria-hidden="true">
-                      {i === playingSeg ? <Icon name="play" size={12} /> : i + 1}
-                    </span>
-                    <button type="button" className="time num" onClick={() => seek(s.start)} aria-label={t(`Play from ${clock(s.start)}`, `Lire depuis ${clock(s.start)}`)}>
-                      {clock(s.start)}
-                    </button>
-                    {editing === i ? (
-                      <textarea
-                        className="track-edit"
-                        defaultValue={s.text}
-                        rows={Math.max(2, Math.ceil(s.text.length / 60))}
-                        aria-label={t(`Text of segment ${i + 1}`, `Texte du segment ${i + 1}`)}
-                        // oxlint-disable-next-line jsx-a11y/no-autofocus
-                        autoFocus
-                        onKeyDown={(e) => {
-                          if (e.key === "Escape") setEditing(null);
-                          if (e.key === "Enter" && !e.shiftKey) {
-                            e.preventDefault();
-                            const value = e.currentTarget.value.trim();
-                            update((d) => ({ ...d, transcript: { ...d.transcript, segments: d.transcript.segments.map((x, j) => (j === i ? { ...x, text: value } : x)) } }));
-                            setEditing(null);
-                          }
-                        }}
-                        onBlur={() => setEditing(null)}
-                      />
-                    ) : (
-                      <p className="track-text" lang={view || doc.transcript.language}>
-                        {!translation && row.intact
-                          ? row.own.map((w, k) => {
-                              const n = row.first + k;
-                              return (
-                                <span key={n} data-w={n} className={`w${!segCut && inCut(cuts, w.start, w.end) ? " cut" : ""}${q && w.text.toLowerCase().includes(q) ? " hit" : ""}`} onClick={() => getSelection()?.isCollapsed !== false && seek(w.start)}>
-                                  {k && !glued(w.text, row.own[k - 1]!.text) ? " " : ""}
-                                  {w.text}
-                                </span>
-                              );
-                            })
-                          : <span data-s={i} onClick={() => getSelection()?.isCollapsed !== false && seek(s.start)}>{text}</span>}
-                      </p>
-                    )}
-                    <div className="track-actions">
-                      <button type="button" className="icon-button" onClick={() => setEditing(i)} aria-label={t(`Correct segment ${i + 1}`, `Corriger le segment ${i + 1}`)}>
-                        <Icon name="edit" size={16} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-button"
-                        aria-pressed={segCut}
-                        onClick={() => (segCut ? setCuts(cuts.filter(([a, b]) => !(a <= s.start + 0.01 && b >= s.end - 0.01))) : addCuts([[s.start, s.end]]))}
-                        aria-label={segCut ? t(`Keep segment ${i + 1}`, `Garder le segment ${i + 1}`) : t(`Cut segment ${i + 1}`, `Couper le segment ${i + 1}`)}
-                      >
-                        <Icon name={segCut ? "undo" : "cut"} size={16} />
-                      </button>
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
+            {tracks}
           </ol>
         ) : (
           <p className="empty">{t("No speech was found in this file.", "Aucune parole n'a été trouvée dans ce fichier.")}</p>

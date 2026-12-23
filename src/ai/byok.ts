@@ -52,13 +52,13 @@ export function cloudProblem(): string | null {
   return transcriptionProblem(s)?.message ?? null;
 }
 
-export async function cloudTranscribe(file: File, language?: string): Promise<Transcript> {
+export async function cloudTranscribe(file: File, language?: string, signal?: AbortSignal): Promise<Transcript> {
   await loadLlm();
   const s = settings();
   const problem = transcriptionProblem(s);
   if (problem) throw new Error(problem.message);
   try {
-    return await transcribe(s, file, { language });
+    return await transcribe(s, file, { language, ...(signal ? { abortSignal: signal } : {}) });
   } catch (e) {
     throw new Error(describeError(e).message);
   }

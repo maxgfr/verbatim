@@ -125,7 +125,7 @@ export function AiPage() {
           {t("Save", "Enregistrer")}
         </button>
         {s.saved ? (
-          <button type="button" className="link" onClick={() => void llm.clear().then(() => setStatus(t("Removed.", "Supprimé.")))}>
+          <button type="button" className="link" onClick={() => void llm.clear().then(() => setStatus(t("Removed.", "Supprimé.")), () => setStatus(t("The browser refused to remove it.", "Le navigateur a refusé de le supprimer.")))}>
             {t("Forget this provider", "Oublier ce fournisseur")}
           </button>
         ) : null}

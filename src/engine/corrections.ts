@@ -1,0 +1,22 @@
+import { cutList, type Range } from "../edl/index.ts";
+import type { Doc } from "./types.ts";
+
+/** The document with each segment that still reads `from[i]` now reading `to[i]`: what was typed since stays. */
+export function replaceTexts(doc: Doc, from: string[], to: string[]): Doc {
+  const segments = doc.transcript.segments.map((s, i) => (s.text === from[i] && to[i] !== undefined ? { ...s, text: to[i] } : s));
+  return { ...doc, transcript: { ...doc.transcript, segments } };
+}
+
+/** The cuts, less `[from, to]`: what was cut around it stays cut. */
+export const without = (cuts: Range[], from: number, to: number): Range[] =>
+  cuts
+    .flatMap(([a, b]): Range[] => (b <= from || a >= to ? [[a, b]] : [[a, from], [to, b]]))
+    .filter(([a, b]) => b - a > 0.02);
+
+const less = (cuts: Range[], gone: Range[]) => gone.reduce((left, [a, b]) => without(left, a, b), cuts);
+
+/** `now` without the change that led from `before` to `after`: a cut made since, here or in another tab, stays. */
+export function revertCuts(now: Range[], before: Range[], after: Range[], duration: number): Range[] {
+  if (JSON.stringify(now) === JSON.stringify(after)) return before;
+  return cutList([...less(now, less(after, before)), ...less(before, after)], duration).delete;
+}

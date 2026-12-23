@@ -1,6 +1,7 @@
 // Every transcript kept on this device, newest first.
 
-import { clearDocs, deleteDoc, useDocs } from "./engine/store.ts";
+import { useState } from "react";
+import { type Deleted, deleteDocs, restoreDocs, useDocs, useDocsReady } from "./engine/store.ts";
 import { clock } from "./engine/time.ts";
 import { dateTime, languageLabel, useLang } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
@@ -8,13 +9,34 @@ import { Icon } from "./icons.tsx";
 export function History() {
   const { t, lang } = useLang();
   const docs = useDocs();
+  const ready = useDocsReady();
+  const [gone, setGone] = useState<Deleted | null>(null);
+  const remove = async (ids: string[]) => setGone(await deleteDocs(ids));
   return (
     <div className="page">
       <div className="page-head">
         <h1>{t("History", "Historique")}</h1>
         <p className="note">{t("Transcripts stay in this browser. The media files are never stored.", "Les transcriptions restent dans ce navigateur. Les fichiers média ne sont jamais enregistrés.")}</p>
       </div>
-      {docs.length ? (
+      <div role="status">
+        {gone?.docs.length ? (
+          <p className="undo row">
+            {gone.docs.length === 1 ? t(`${gone.docs[0]!.name} deleted.`, `${gone.docs[0]!.name} supprimé.`) : t(`${gone.docs.length} transcripts deleted.`, `${gone.docs.length} transcriptions supprimées.`)}
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                setGone(null);
+                void restoreDocs(gone);
+              }}
+            >
+              {t("Undo", "Annuler")}
+            </button>
+          </p>
+        ) : null}
+        {gone?.incomplete ? <p className="error-text">{t("The browser refused to delete the transcripts still listed below.", "Le navigateur a refusé de supprimer les transcriptions encore listées ci-dessous.")}</p> : null}
+      </div>
+      {!ready ? null : docs.length ? (
         <>
           <ol className="history">
             {docs.map((d, i) => (
@@ -31,13 +53,13 @@ export function History() {
                   {d.cuts?.length ? ` · ${t(`${d.cuts.length} cut(s)`, `${d.cuts.length} coupe(s)`)}` : ""}
                 </span>
                 <span className="num note">{dateTime(d.updatedAt, lang)}</span>
-                <button type="button" className="icon-button" onClick={() => void deleteDoc(d.id)} aria-label={t(`Delete ${d.name}`, `Supprimer ${d.name}`)}>
+                <button type="button" className="icon-button" onClick={() => void remove([d.id])} aria-label={t(`Delete ${d.name}`, `Supprimer ${d.name}`)}>
                   <Icon name="trash" size={16} />
                 </button>
               </li>
             ))}
           </ol>
-          <button type="button" className="link danger" onClick={() => void clearDocs()}>
+          <button type="button" className="link danger" onClick={() => void remove(docs.map((d) => d.id))}>
             {t("Delete every transcript", "Supprimer toutes les transcriptions")}
           </button>
         </>

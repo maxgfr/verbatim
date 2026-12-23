@@ -31,6 +31,9 @@ export function setLang(next: Lang) {
 
 export const currentLang = () => lang;
 
+// The same function from one render to the next, so what depends on it is not built again.
+const pick = { en: (en: string, _fr: string) => en, fr: (_en: string, fr: string) => fr };
+
 export function useLang() {
   const l = useSyncExternalStore(
     (fn) => {
@@ -39,7 +42,7 @@ export function useLang() {
     },
     () => lang,
   );
-  return { lang: l, t: (en: string, fr: string) => (l === "fr" ? fr : en) };
+  return { lang: l, t: pick[l] };
 }
 
 /** For code outside components (errors, titles). */

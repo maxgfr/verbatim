@@ -4,19 +4,19 @@
 // whose plan is shown before it applies. The result renders in the page, and
 // the same cuts leave as a cut list or a `verbatim cut` command.
 
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { cliArgs, cutList, fillers, findText, keeps, type Plan, type Range, remap, render as renderText, resolve, silences } from "./edl/index.ts";
 import type { EditorApi } from "./editor.tsx";
 import { baseName, download, exportDoc } from "./engine/export.ts";
 import { clock } from "./engine/time.ts";
-import { useLang } from "./i18n.ts";
+import { languageLabel, useLang } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 
 /** Ranges a plan stands for, on this transcript. */
 function planRanges(plan: Plan, api: EditorApi): Range[] {
-  const words = api.doc.transcript.words;
+  const words = api.words;
   const out: Range[] = [...resolve(plan.edits, api.duration).delete];
-  if (plan.fillers) out.push(...fillers(words));
+  if (plan.fillers) out.push(...fillers(words, api.doc.transcript.language));
   if (plan.silences) out.push(...silences(words, api.duration, plan.silences));
   for (const p of plan.phrases) out.push(...findText(words, p));
   return cutList(out, api.duration).delete;
@@ -25,8 +25,8 @@ function planRanges(plan: Plan, api: EditorApi): Range[] {
 const shellQuote = (s: string) => (/^[\w./-]+$/.test(s) ? s : `'${s.replaceAll("'", "'\\''")}'`);
 
 export function Montage({ api }: { api: EditorApi }) {
-  const { t } = useLang();
-  const { doc, duration } = api;
+  const { t, lang } = useLang();
+  const { doc, words, duration } = api;
   const cuts = (doc.cuts ?? []) as Range[];
   const [instruction, setInstruction] = useState("");
   const [proposal, setProposal] = useState<{ ranges: Range[]; note: string | null } | null>(null);
@@ -81,7 +81,11 @@ export function Montage({ api }: { api: EditorApi }) {
       const { renderCut } = await import("./engine/render.ts");
       const out = await renderCut(api.file, keeps(list), setRender, abort.current.signal);
       download(`${stem}.edit.${out.ext}`, out.blob, out.blob.type);
-      setStatus(t("The edited file is in your downloads.", "Le fichier monté est dans vos téléchargements."));
+      setStatus(
+        out.muted
+          ? t("The edited file is in your downloads, without its sound: this browser cannot encode it. The CLI command below keeps it.", "Le fichier monté est dans vos téléchargements, sans le son : ce navigateur ne sait pas l'encoder. La commande CLI ci-dessous le garde.")
+          : t("The edited file is in your downloads.", "Le fichier monté est dans vos téléchargements."),
+      );
     } catch (e) {
       if ((e as Error).name !== "AbortError") setStatus((e as Error).message);
     } finally {
@@ -89,7 +93,11 @@ export function Montage({ api }: { api: EditorApi }) {
     }
   }
 
-  const fillerCount = fillers(doc.transcript.words).length;
+  const hesitations = useMemo(() => fillers(words, doc.transcript.language), [words, doc.transcript.language]);
+  const subtitles = (code?: string) => {
+    const cut = exportDoc(doc, code);
+    download(`${stem}.edit${code ? `.${code}` : ""}.srt`, renderText({ ...cut, transcript: remap(cut.transcript, list) }, "srt"), "application/x-subrip");
+  };
 
   return (
     <div className="montage">
@@ -150,11 +158,11 @@ export function Montage({ api }: { api: EditorApi }) {
       ) : null}
 
       <div className="quick">
-        <button type="button" className="secondary small" disabled={!fillerCount} onClick={() => api.addCuts(fillers(doc.transcript.words))}>
-          {t(`Remove hesitations (${fillerCount})`, `Retirer les hésitations (${fillerCount})`)}
+        <button type="button" className="secondary small" disabled={!hesitations.length} onClick={() => api.addCuts(hesitations)}>
+          {t(`Remove hesitations (${hesitations.length})`, `Retirer les hésitations (${hesitations.length})`)}
         </button>
         <span className="quick-gap">
-          <button type="button" className="secondary small" disabled={!doc.transcript.words.length} onClick={() => api.addCuts(silences(doc.transcript.words, duration, gap))}>
+          <button type="button" className="secondary small" disabled={!words.length} onClick={() => api.addCuts(silences(words, duration, gap))}>
             {t("Remove pauses over", "Retirer les pauses de plus de")}
           </button>
           <input type="number" min={0.3} max={30} step={0.1} value={gap} aria-label={t("Seconds", "Secondes")} onChange={(e) => setGap(Number(e.currentTarget.value) || 1.5)} />
@@ -215,9 +223,14 @@ export function Montage({ api }: { api: EditorApi }) {
                   </button>
                 </>
               )}
-              <button type="button" className="secondary" onClick={() => download(`${stem}.edit.srt`, renderText(exportDoc({ ...doc, transcript: remap(doc.transcript, list) }), "srt"), "application/x-subrip")}>
+              <button type="button" className="secondary" onClick={() => subtitles()}>
                 {t("Subtitles of the edit", "Sous-titres du montage")}
               </button>
+              {Object.keys(doc.translations ?? {}).map((code) => (
+                <button key={code} type="button" className="secondary" onClick={() => subtitles(code)}>
+                  {t(`Subtitles of the edit (${languageLabel(code, lang)})`, `Sous-titres du montage (${languageLabel(code, lang)})`)}
+                </button>
+              ))}
             </div>
             {!api.file ? <p className="note">{t("Open the file again above to render it.", "Rouvrez le fichier ci-dessus pour l'exporter.")}</p> : null}
           </>
