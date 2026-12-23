@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
 import { Editor } from "./editor.tsx";
-import { useUnsaved } from "./engine/store.ts";
+import { isBusy, useJobs } from "./engine/queue.ts";
+import { isWriting, useUnsaved } from "./engine/store.ts";
 import { History } from "./history.tsx";
 import { Home } from "./home.tsx";
 import { setLang, useLang } from "./i18n.ts";
@@ -20,10 +21,6 @@ function parse(hash: string): Route {
   if (a === "history" || a === "ai" || a === "privacy") return { page: a };
   return { page: "home" };
 }
-
-export const go = (path: string) => {
-  location.hash = path;
-};
 
 function useRoute(): Route {
   const hash = useSyncExternalStore(
@@ -55,6 +52,29 @@ export function App() {
   const { lang, t } = useLang();
   const [theme, toggleTheme] = useTheme();
   const unsaved = useUnsaved();
+  const busy = isBusy(useJobs());
+  // Closing the tab would lose a transcription under way, a change on its way to the disk, or one the storage refused.
+  useEffect(() => {
+    const ask = (e: BeforeUnloadEvent) => {
+      // A correction still being typed is kept by leaving its field.
+      (document.activeElement as HTMLElement | null)?.blur();
+      if (busy || unsaved || isWriting()) e.preventDefault();
+    };
+    addEventListener("beforeunload", ask);
+    return () => removeEventListener("beforeunload", ask);
+  }, [busy, unsaved]);
+  // A file dropped beside its place would replace the page, and the run with it.
+  useEffect(() => {
+    const stay = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
+    };
+    addEventListener("dragover", stay);
+    addEventListener("drop", stay);
+    return () => {
+      removeEventListener("dragover", stay);
+      removeEventListener("drop", stay);
+    };
+  }, []);
   const dark = theme === "dark" || (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -75,7 +95,7 @@ export function App() {
           verbatim
         </a>
         <nav aria-label={t("Main", "Principale")}>
-          {link("home", "#/", t("Transcribe", "Transcrire"))}
+          {link("home", "#/", busy && route.page !== "home" ? t("Transcribing…", "En cours…") : t("Transcribe", "Transcrire"))}
           {link("history", "#/history", t("History", "Historique"))}
           {link("ai", "#/ai", t("AI", "IA"))}
           {link("privacy", "#/privacy", t("Privacy", "Confidentialité"))}

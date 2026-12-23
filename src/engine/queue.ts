@@ -1,0 +1,83 @@
+// The files to transcribe, one after the other. The queue belongs to the tab,
+// not to the home page: reading another transcript meanwhile neither stops a
+// run nor hides it.
+
+import { useSyncExternalStore } from "react";
+import type { Engine } from "./engines.ts";
+import { type Stage, transcribeFile } from "./run.ts";
+import { media, saveDoc } from "./store.ts";
+
+export interface Job {
+  key: string;
+  file: File;
+  engine: Engine;
+  language: string;
+  state: "waiting" | "running" | "done" | "error" | "cancelled";
+  stage?: Stage;
+  error?: string;
+  docId?: string;
+}
+
+let jobs: Job[] = [];
+let pumping = false;
+let current: AbortController | null = null;
+const listeners = new Set<() => void>();
+
+function set(next: Job[]) {
+  jobs = next;
+  for (const fn of listeners) fn();
+}
+const patch = (key: string, p: Partial<Job>) => set(jobs.map((j) => (j.key === key ? { ...j, ...p } : j)));
+const stateOf = (key: string) => jobs.find((j) => j.key === key)?.state;
+const atHome = () => /^#?\/?$/.test(location.hash);
+
+async function pump() {
+  if (pumping) return;
+  pumping = true;
+  for (let job = next(); job; job = next()) {
+    const { key, file } = job;
+    current = new AbortController();
+    patch(key, { state: "running" });
+    try {
+      const doc = await transcribeFile(file, job.engine, job.language, (stage) => patch(key, { stage }), current.signal);
+      media.set(doc.id, file);
+      // Kept in memory even when the storage is full; the shell then says so.
+      await saveDoc(doc).catch(() => {});
+      patch(key, { state: "done", docId: doc.id });
+      // A single file opens when it is ready, unless another page is being read.
+      if (jobs.length === 1 && atHome()) location.hash = `/t/${doc.id}`;
+    } catch (e) {
+      if (stateOf(key) === "running") patch(key, { state: "error", error: (e as Error).message });
+    }
+  }
+  current = null;
+  pumping = false;
+}
+const next = () => jobs.find((j) => j.state === "waiting");
+
+export function enqueue(files: File[], engine: Engine, language: string) {
+  set([...jobs.filter((j) => j.state !== "done" && j.state !== "cancelled"), ...files.map((file) => ({ key: crypto.randomUUID(), file, engine, language, state: "waiting" as const }))]);
+  void pump();
+}
+
+/** Run a failed file again, with the settings of now. */
+export function retry(key: string, engine: Engine, language: string) {
+  patch(key, { state: "waiting", error: undefined, stage: undefined, engine, language });
+  void pump();
+}
+
+export function cancelQueue() {
+  set(jobs.map((j) => (j.state === "running" || j.state === "waiting" ? { ...j, state: "cancelled" } : j)));
+  current?.abort();
+}
+
+export const useJobs = (): Job[] =>
+  useSyncExternalStore(
+    (fn) => {
+      listeners.add(fn);
+      return () => void listeners.delete(fn);
+    },
+    () => jobs,
+  );
+
+export const isBusy = (list: Job[]) => list.some((j) => j.state === "running" || j.state === "waiting");

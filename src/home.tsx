@@ -1,23 +1,17 @@
 // The sleeve: drop a file, see what it will cost, start. Several files queue
-// and run one after the other.
+// and run one after the other (engine/queue.ts).
 
 import { useEffect, useRef, useState } from "react";
-import { go } from "./app.tsx";
 import { cachedEngines, ENGINE_IDS, engineLabel, engineProblem, engineSize, type EngineId, LANGUAGES, resolveEngine } from "./engine/engines.ts";
-import { cancelRun, type Stage, transcribeFile } from "./engine/run.ts";
-import { media, saveDoc } from "./engine/store.ts";
+import { cancelQueue, enqueue, isBusy, type Job, retry, useJobs } from "./engine/queue.ts";
+import type { Stage } from "./engine/run.ts";
 import { clock } from "./engine/time.ts";
 import { bytes, languageLabel, useLang } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 import { readLocal, writeLocal } from "./storage.ts";
 
-interface Job {
-  key: string;
-  file: File;
-  state: "waiting" | "running" | "done" | "error" | "cancelled";
-  stage?: Stage;
-  error?: string;
-  docId?: string;
+declare global {
+  var launchQueue: { setConsumer(fn: (p: { files: readonly FileSystemFileHandle[] }) => void): void } | undefined;
 }
 
 const ENGINE_KEY = "verbatim-engine";
@@ -82,6 +76,18 @@ function StageLine({ stage }: { stage?: Stage }) {
   }
 }
 
+/** What a screen reader says of a file: each step, and each quarter done, not every half second. */
+function announce(j: Job, t: (en: string, fr: string) => string): string {
+  if (j.state === "done") return t(`${j.file.name}: transcript ready`, `${j.file.name} : transcription prête`);
+  if (j.state === "error") return `${j.file.name}: ${j.error}`;
+  if (j.state !== "running" || !j.stage) return "";
+  const r = ratioOf(j.stage);
+  const quarter = r && r >= 0.25 ? ` ${Math.floor(r * 4) * 25} %` : "";
+  if (j.stage.stage === "download") return t("Downloading the model", "Téléchargement du modèle") + quarter;
+  if (j.stage.stage === "transcribe") return t("Transcribing", "Transcription") + quarter;
+  return "";
+}
+
 function ratioOf(stage?: Stage): number | null {
   if (!stage) return 0;
   if (stage.stage === "download") return stage.ratio;
@@ -94,12 +100,11 @@ export function Home() {
   const [engineId, setEngineId] = usePersisted<EngineId>(ENGINE_KEY, "auto");
   // The browser's language when the models know it: told to the model, it is never guessed wrong.
   const [language, setLanguage] = usePersisted<string>(LANGUAGE_KEY, browserLanguage());
-  const [jobs, setJobs] = useState<Job[]>([]);
+  const jobs = useJobs();
+  const [refused, setRefused] = useState("");
   const [over, setOver] = useState(false);
   const [cached, setCached] = useState<Set<string>>(new Set());
   const input = useRef<HTMLInputElement>(null);
-  const running = useRef(false);
-  const stopped = useRef(false);
   const engine = resolveEngine(engineId, language);
   const problem = engineProblem(engine, language);
   const cacheKey = engine.kind === "nemo" ? engine.model : engine.kind === "whisper" ? `whisper-${engine.preset}` : "";
@@ -108,48 +113,27 @@ export function Home() {
     void cachedEngines().then(setCached);
   }, [jobs.length]);
 
-  const patch = (key: string, p: Partial<Job>) => setJobs((js) => js.map((j) => (j.key === key ? { ...j, ...p } : j)));
-
-  async function pump(queue: Job[]) {
-    if (running.current) return;
-    running.current = true;
-    stopped.current = false;
-    let opened = false;
-    for (const job of queue) {
-      if (stopped.current) break;
-      if (job.state !== "waiting") continue;
-      patch(job.key, { state: "running" });
-      try {
-        const doc = await transcribeFile(job.file, engine, language, (stage) => patch(job.key, { stage }));
-        media.set(doc.id, job.file);
-        // Kept in memory even when the storage is full; the shell then says so.
-        await saveDoc(doc).catch(() => {});
-        patch(job.key, { state: "done", docId: doc.id });
-        if (queue.length === 1 && !opened) {
-          opened = true;
-          go(`/t/${doc.id}`);
-        }
-      } catch (e) {
-        if ((e as Error).message !== "cancelled") patch(job.key, { state: "error", error: (e as Error).message });
-      }
-    }
-    running.current = false;
-  }
-
-  function add(files: FileList | File[]) {
-    const list = [...files].filter((f) => f.type.startsWith("audio/") || f.type.startsWith("video/") || /\.(mkv|mov|m4a|opus|flac|wav|mp3|mp4|webm|ogg)$/i.test(f.name));
+  function add(files: FileList | readonly File[]) {
+    const all = [...files];
+    const list = all.filter((f) => f.type.startsWith("audio/") || f.type.startsWith("video/") || /\.(mkv|mov|m4a|opus|flac|wav|mp3|mp4|webm|ogg)$/i.test(f.name));
+    const others = all.filter((f) => !list.includes(f)).map((f) => f.name);
+    setRefused(others.length ? t(`Not a video or audio file: ${others.join(", ")}`, `Ni vidéo ni audio : ${others.join(", ")}`) : "");
     if (!list.length) return;
-    const next = list.map((file) => ({ key: crypto.randomUUID(), file, state: "waiting" as const }));
-    setJobs((js) => {
-      const all = [...js.filter((j) => j.state !== "done" && j.state !== "cancelled"), ...next];
-      queueMicrotask(() => void pump(all));
-      return all;
-    });
+    enqueue(list, engine, language);
     // On a phone the queue sits below the settings: bring the progress into view.
     setTimeout(() => document.querySelector(".queue")?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 60);
   }
 
-  const busy = jobs.some((j) => j.state === "running" || j.state === "waiting");
+  // Installed, the app is offered by the system to open media files (manifest's file_handlers).
+  const latest = useRef(add);
+  latest.current = add;
+  useEffect(() => {
+    launchQueue?.setConsumer(async (p) => {
+      if (p.files.length) latest.current(await Promise.all(p.files.map((h) => h.getFile())));
+    });
+  }, []);
+
+  const busy = isBusy(jobs);
 
   return (
     <div className="home">
@@ -199,6 +183,11 @@ export function Home() {
           }}
         />
         <p className="sleeve-formats">MP4 · MOV · WEBM · MKV · MP3 · M4A · WAV · OGG · FLAC</p>
+        {refused ? (
+          <p className="error-text" role="alert">
+            {refused}
+          </p>
+        ) : null}
       </section>
 
       <aside className="side">
@@ -251,7 +240,10 @@ export function Home() {
                     <span className="job-name">{j.file.name}</span>
                     <span className="job-size num">{bytes(j.file.size, lang)}</span>
                   </div>
-                  <div className="job-state" aria-live="polite">
+                  <span className="visually-hidden" role="status">
+                    {announce(j, t)}
+                  </span>
+                  <div className="job-state">
                     {j.state === "running" || j.state === "waiting" ? <StageLine stage={j.stage} /> : null}
                     {j.state === "error" ? (
                       <span className="row">
@@ -259,14 +251,7 @@ export function Home() {
                         <button
                           type="button"
                           className="link"
-                          onClick={() => {
-                            const again = { ...j, state: "waiting" as const, error: undefined, stage: undefined };
-                            setJobs((js) => {
-                              const all = js.map((x) => (x.key === j.key ? again : x));
-                              queueMicrotask(() => void pump(all));
-                              return all;
-                            });
-                          }}
+                          onClick={() => retry(j.key, engine, language)}
                         >
                           {t("Try again", "Réessayer")}
                         </button>
@@ -296,11 +281,7 @@ export function Home() {
             <button
               type="button"
               className="link"
-              onClick={() => {
-                stopped.current = true;
-                cancelRun();
-                setJobs((js) => js.map((j) => (j.state === "running" || j.state === "waiting" ? { ...j, state: "cancelled" } : j)));
-              }}
+              onClick={cancelQueue}
             >
               {t("Cancel", "Annuler")}
             </button>
