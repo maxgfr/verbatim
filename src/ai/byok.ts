@@ -2,7 +2,7 @@
 // encrypted at rest with PQBox under a device key in IndexedDB, the catalog is the
 // static ./models.json, and nothing is sent until the user saves a provider
 // and asks for something. What is sent is the transcript's text, never the
-// media, except for cloud transcription, which the page announces first.
+// media, except for cloud transcription, which the page asks about first.
 
 import "./zod-jitless.ts";
 import { generateText } from "ai";

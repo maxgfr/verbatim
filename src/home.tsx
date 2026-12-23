@@ -2,8 +2,8 @@
 // and run one after the other (engine/queue.ts).
 
 import { useEffect, useRef, useState } from "react";
-import { cachedEngines, ENGINE_IDS, engineLabel, engineProblem, engineSize, type EngineId, LANGUAGES, resolveEngine } from "./engine/engines.ts";
-import { cancelQueue, enqueue, isBusy, type Job, retry, useJobs } from "./engine/queue.ts";
+import { cachedEngines, type Engine, ENGINE_IDS, engineLabel, engineProblem, engineSize, type EngineId, LANGUAGES, resolveEngine } from "./engine/engines.ts";
+import { answerUpload, cancelQueue, enqueue, isBusy, type Job, retry, useJobs } from "./engine/queue.ts";
 import type { Stage } from "./engine/run.ts";
 import { clock } from "./engine/time.ts";
 import { bytes, languageLabel, useLang } from "./i18n.ts";
@@ -95,6 +95,9 @@ function ratioOf(stage?: Stage): number | null {
   return null;
 }
 
+/** An engine's model as `cachedEngines` names it. */
+const cacheKeyOf = (e: Engine) => (e.kind === "nemo" ? e.model : e.kind === "whisper" ? `whisper-${e.preset}` : "");
+
 export function Home() {
   const { t, lang } = useLang();
   const [engineId, setEngineId] = usePersisted<EngineId>(ENGINE_KEY, "auto");
@@ -107,7 +110,10 @@ export function Home() {
   const input = useRef<HTMLInputElement>(null);
   const engine = resolveEngine(engineId, language);
   const problem = engineProblem(engine, language);
-  const cacheKey = engine.kind === "nemo" ? engine.model : engine.kind === "whisper" ? `whisper-${engine.preset}` : "";
+  const cloud = engine.kind === "cloud";
+  const asking = jobs.filter((j) => j.state === "asking").length;
+  /** What transcribes here the files not to be sent. */
+  const local = cloud ? resolveEngine("auto", language) : engine;
 
   useEffect(() => {
     void cachedEngines().then(setCached);
@@ -154,11 +160,11 @@ export function Home() {
       >
         <p className="sleeve-credits" aria-hidden="true">
           <span>verbatim</span>
-          <span>{t("Speech to text · on this device", "Parole en texte · sur cet appareil")}</span>
+          <span>{cloud ? t("Speech to text", "Parole en texte") : t("Speech to text · on this device", "Parole en texte · sur cet appareil")}</span>
         </p>
         <ol className="sleeve-steps">
           <li>
-            <span className="num">1</span> {t("Drop the file; the model runs here", "Déposez le fichier ; le modèle tourne ici")}
+            <span className="num">1</span> {cloud ? t("Drop the file; you say if it is sent", "Déposez le fichier ; vous dites s'il est envoyé") : t("Drop the file; the model runs here", "Déposez le fichier ; le modèle tourne ici")}
           </li>
           <li>
             <span className="num">2</span> {t("Read along, correct, cut", "Suivez, corrigez, coupez")}
@@ -168,7 +174,11 @@ export function Home() {
           </li>
         </ol>
         <h1 id="drop-title">{t("Drop a video or audio file", "Déposez une vidéo ou un fichier audio")}</h1>
-        <p className="sleeve-note">{t("It is transcribed here, in this tab. The file never leaves your device.", "Elle est transcrite ici, dans cet onglet. Le fichier ne quitte jamais votre appareil.")}</p>
+        <p className="sleeve-note">
+          {cloud
+            ? t("Your AI provider transcribes it. The file is sent there once you have said yes.", "Votre fournisseur d'IA la transcrit. Le fichier lui est envoyé une fois que vous avez dit oui.")
+            : t("It is transcribed here, in this tab. The file never leaves your device.", "Elle est transcrite ici, dans cet onglet. Le fichier ne quitte jamais votre appareil.")}
+        </p>
         <button type="button" className="primary large" onClick={() => input.current?.click()}>
           <Icon name="upload" /> {t("Choose a file", "Choisir un fichier")}
         </button>
@@ -214,12 +224,12 @@ export function Home() {
           </select>
         </label>
         <p className="liner-cost" aria-live="polite">
-          {engine.kind === "cloud" ? (
+          {cloud ? (
             t("The file is sent to the AI provider set up on the AI page. Up to 25 MB for most providers.", "Le fichier est envoyé au fournisseur d'IA configuré dans la page IA. 25 Mo au plus chez la plupart.")
           ) : (
             <>
               <strong>{engineLabel(engine)}</strong> ·{" "}
-              {cached.has(cacheKey) ? t("on this device", "sur cet appareil") : t(`${engineSize(engine)} MB to download once`, `${engineSize(engine)} Mo à télécharger une fois`)}
+              {cached.has(cacheKeyOf(engine)) ? t("on this device", "sur cet appareil") : t(`${engineSize(engine)} MB to download once`, `${engineSize(engine)} Mo à télécharger une fois`)}
               {engine.kind === "nemo" && engine.model === "parakeet" && language === "auto" ? (
                 <> · {t("Parakeet finds the language itself. If the text comes out in another language, choose the spoken language and start again.", "Parakeet trouve la langue tout seul. Si le texte sort dans une autre langue, choisissez la langue parlée et relancez.")}</>
               ) : null}
@@ -232,6 +242,30 @@ export function Home() {
 
       {jobs.length ? (
         <section className="queue" aria-label={t("Files", "Fichiers")}>
+          {asking ? (
+            <div className="proposal">
+              <p role="alert">
+                {asking === 1
+                  ? t("Send this file to your AI provider? It leaves your device.", "Envoyer ce fichier à votre fournisseur d'IA ? Il quitte votre appareil.")
+                  : t(`Send these ${asking} files to your AI provider? They leave your device.`, `Envoyer ces ${asking} fichiers à votre fournisseur d'IA ? Ils quittent votre appareil.`)}
+              </p>
+              <div className="row">
+                <button type="button" className="primary" onClick={() => answerUpload({ kind: "cloud" }, language)}>
+                  {asking === 1 ? t("Send the file", "Envoyer le fichier") : t(`Send the ${asking} files`, `Envoyer les ${asking} fichiers`)}
+                </button>
+                <button type="button" className="secondary" onClick={() => answerUpload(local, language)}>
+                  {t("Transcribe on this device", "Transcrire sur cet appareil")}
+                </button>
+                <button type="button" className="link" onClick={() => answerUpload(null, language)}>
+                  {t("Cancel", "Annuler")}
+                </button>
+              </div>
+              <p className="note">
+                {t("On this device:", "Sur cet appareil :")} {engineLabel(local)} ·{" "}
+                {cached.has(cacheKeyOf(local)) ? t("already here", "déjà là") : t(`${engineSize(local)} MB to download once`, `${engineSize(local)} Mo à télécharger une fois`)}
+              </p>
+            </div>
+          ) : null}
           <ol>
             {jobs.map((j) => {
               const r = ratioOf(j.stage);
@@ -245,6 +279,7 @@ export function Home() {
                     {announce(j, t)}
                   </span>
                   <div className="job-state">
+                    {j.state === "asking" ? <span>{t("Waiting for your answer", "En attente de votre réponse")}</span> : null}
                     {j.state === "running" || j.state === "waiting" ? <StageLine stage={j.stage} /> : null}
                     {j.state === "error" ? (
                       <span className="row">

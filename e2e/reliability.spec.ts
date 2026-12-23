@@ -324,6 +324,49 @@ test("a correction still being typed is kept when the tab closes", async ({ page
   await expect(row(page, 0)).toContainText("Bonsoir.");
 });
 
+test("a recording opened from the system is not sent to the provider chosen another day", async ({ page }) => {
+  const sent: string[] = [];
+  await page.route("https://api.openai.com/**", (r) => {
+    sent.push(r.request().url());
+    return r.fulfill({ json: { text: "From the provider.", language: "english", duration: 2, words: ["From", "the", "provider."].map((word, i) => ({ word, start: i * 0.5, end: i * 0.5 + 0.4 })) } });
+  });
+  await page.addInitScript(() => {
+    localStorage.setItem("verbatim-engine", "cloud");
+    // The installed app's file handling: what the system opens goes to the consumer.
+    Object.defineProperty(window, "launchQueue", { configurable: true, value: { setConsumer: (fn: unknown) => Object.assign(window, { opened: fn }) } });
+  });
+  await page.goto("./#/ai");
+  await page.locator(".fields select").first().selectOption({ label: "OpenAI" });
+  await page.locator("input[type=password]").fill("test-key-not-real");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toContainText("Saved.");
+  await page.goto("./#/");
+  const sound = wav("meeting.wav", 2).buffer.toString("base64");
+  const open = () =>
+    page.evaluate((sound) => {
+      const bytes = Uint8Array.from(atob(sound), (c) => c.charCodeAt(0));
+      const file = new File([bytes], "meeting.wav", { type: "audio/wav" });
+      (window as unknown as { opened: (p: unknown) => void }).opened({ files: [{ getFile: () => Promise.resolve(file) }] });
+    }, sound);
+
+  await open();
+  await page.waitForTimeout(1500);
+  expect(sent).toEqual([]);
+  await expect(page.getByRole("alert")).toContainText("Send this file to your AI provider?");
+  await expect(page.locator(".sleeve")).not.toContainText("never leaves your device");
+  // Said no: it is transcribed here.
+  await page.getByRole("button", { name: "Transcribe on this device" }).click();
+  await expect(page.locator(".tracklist")).toContainText("Sound of 2 s.");
+  expect(sent).toEqual([]);
+
+  // Said yes: it goes.
+  await page.goto("./#/");
+  await open();
+  await page.getByRole("button", { name: "Send the file" }).click();
+  await expect(page.locator(".tracklist")).toContainText("From the provider.");
+  expect(sent).toHaveLength(1);
+});
+
 test("the cuts are skipped when the box is ticked while it plays", async ({ page }) => {
   await page.goto("./");
   await pick(page).setInputFiles(wav("long.wav", 12));

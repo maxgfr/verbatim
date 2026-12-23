@@ -12,7 +12,8 @@ export interface Job {
   file: File;
   engine: Engine;
   language: string;
-  state: "waiting" | "running" | "done" | "error" | "cancelled";
+  /** "asking": it would be sent to the user's provider, and waits for their word (`answerUpload`). */
+  state: "asking" | "waiting" | "running" | "done" | "error" | "cancelled";
   stage?: Stage;
   error?: string;
   docId?: string;
@@ -55,14 +56,25 @@ async function pump() {
 }
 const next = () => jobs.find((j) => j.state === "waiting");
 
+/** A file only leaves the device when the user says so for that file, not because of a choice made another day. */
+const entry = (engine: Engine): Job["state"] => (engine.kind === "cloud" ? "asking" : "waiting");
+
 export function enqueue(files: File[], engine: Engine, language: string) {
-  set([...jobs.filter((j) => j.state !== "done" && j.state !== "cancelled"), ...files.map((file) => ({ key: crypto.randomUUID(), file, engine, language, state: "waiting" as const }))]);
+  set([...jobs.filter((j) => j.state !== "done" && j.state !== "cancelled"), ...files.map((file) => ({ key: crypto.randomUUID(), file, engine, language, state: entry(engine) }))]);
+  void pump();
+}
+
+/** What to do with the files that wait for a word: send them, run them with an engine of this device, or drop them (null). */
+export function answerUpload(engine: Engine | null, language: string) {
+  set(jobs.map((j) => (j.state !== "asking" ? j : engine ? { ...j, state: "waiting", engine, language } : { ...j, state: "cancelled" })));
   void pump();
 }
 
 /** Run a failed file again, with the settings of now. */
 export function retry(key: string, engine: Engine, language: string) {
-  patch(key, { state: "waiting", error: undefined, stage: undefined, engine, language });
+  // One already sent is sent again without asking twice.
+  const sent = jobs.find((j) => j.key === key)?.engine.kind === "cloud";
+  patch(key, { state: sent ? "waiting" : entry(engine), error: undefined, stage: undefined, engine, language });
   void pump();
 }
 

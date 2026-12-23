@@ -1,7 +1,7 @@
 {
   "name": "verbatim — transcribe and edit video in your browser",
   "short_name": "verbatim",
-  "description": "Transcribe video and audio on your device, correct, cut and export. Nothing is uploaded.",
+  "description": "Transcribe video and audio on your device, correct, cut and export. Nothing is uploaded unless you choose your own AI provider.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

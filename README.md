@@ -1,6 +1,6 @@
 # verbatim
 
-**Transcribe and edit video and audio on your own device.** Drop a file, get a transcript timed to the word, read it along the media, correct it, cut by time, by words or in plain language, and take away text, subtitles or the edited video. Nothing is uploaded.
+**Transcribe and edit video and audio on your own device.** Drop a file, get a transcript timed to the word, read it along the media, correct it, cut by time, by words or in plain language, and take away text, subtitles or the edited video. Nothing is uploaded, unless you ask your own AI provider to transcribe.
 
 → [maxgfr.github.io/verbatim](https://maxgfr.github.io/verbatim/) · works offline · English and French · CLI: `brew install maxgfr/tap/verbatim`
 
@@ -71,7 +71,7 @@ Your agent (Claude Code, Codex, Cursor…) understands what you ask, in any lang
 
 ## Privacy
 
-The media is decoded and transcribed in the page, or on your machine with the CLI, and never uploaded. The only requests the site can make: the speech model from Hugging Face (once), and, only if you set one up and ask for something, your AI provider, which receives the transcript's text. The page's Content Security Policy allows nothing else, and CI fails the build if the bundle names any other host (`bun run check:network`). API keys are encrypted in the browser under a non-extractable key.
+The media is decoded and transcribed in the page, or on your machine with the CLI, and not uploaded. The only requests the site can make: the speech model from Hugging Face (once), and, only if you set one up and ask for something, your AI provider, which receives the transcript's text. The one exception is the “Your AI provider” engine: it sends the media itself to that provider, and the page asks before each upload, even when the engine was chosen another day. The page's Content Security Policy allows nothing else, and CI fails the build if the bundle names any other host (`bun run check:network`). API keys are encrypted in the browser under a non-extractable key.
 
 ## Develop
 
