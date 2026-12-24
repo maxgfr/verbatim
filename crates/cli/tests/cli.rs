@@ -1083,3 +1083,15 @@ fn an_upright_video_stays_upright_when_joined() {
     let mixed = verbatim(&["concat", "-q", &wide, &source, "-o", &text(&out)]);
     assert!(err(mixed).contains("--reencode"));
 }
+
+#[test]
+fn a_json_that_is_no_transcript_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let cuts = dir.path().join("cuts.json");
+    std::fs::write(&cuts, r#"{"duration":14,"delete":[{"start":1,"end":2}]}"#).unwrap();
+    let subs = dir.path().join("talk.srt");
+    std::fs::write(&subs, "1\n00:00:00,000 --> 00:00:01,000\nBonjour\n").unwrap();
+    let run = verbatim(&["export", &text(&cuts), "-o", &text(&subs)]);
+    assert!(err(run).contains("is not a transcript"));
+    assert!(std::fs::read_to_string(&subs).unwrap().contains("Bonjour"));
+}

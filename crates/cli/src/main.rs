@@ -399,8 +399,16 @@ fn read_transcript(path: &Path) -> Result<ExportDoc> {
     if let Ok(doc) = serde_json::from_str::<ExportDoc>(&text) {
         return Ok(doc);
     }
-    let transcript: Transcript = serde_json::from_str(&text)
-        .with_context(|| format!("{} is not a transcript", path.display()))?;
+    let not_one = || format!("{} is not a transcript", path.display());
+    let transcript: Transcript = serde_json::from_str(&text).with_context(not_one)?;
+    // Every field of a transcript may be missing, so any object would pass for an empty one.
+    let object: serde_json::Value = serde_json::from_str(&text)?;
+    if ["text", "segments", "words"]
+        .iter()
+        .all(|k| object.get(k).is_none())
+    {
+        bail!(not_one());
+    }
     Ok(ExportDoc {
         name: path
             .file_stem()
