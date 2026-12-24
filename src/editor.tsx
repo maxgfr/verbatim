@@ -181,13 +181,14 @@ export function Editor({ id }: { id: string }) {
       raf = requestAnimationFrame(tick);
     };
     p.addEventListener("play", start);
-    p.addEventListener("seeked", tick);
+    // One loop at a time: another would go on with the box as it was, and nothing would stop it.
+    p.addEventListener("seeked", start);
     // Already playing: the change came from the preview box or a new cut, and no "play" will follow.
     if (!p.paused) start();
     return () => {
       cancelAnimationFrame(raf);
       p.removeEventListener("play", start);
-      p.removeEventListener("seeked", tick);
+      p.removeEventListener("seeked", start);
     };
   }, [url, preview, cuts]);
 

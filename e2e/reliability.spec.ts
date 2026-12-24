@@ -452,6 +452,24 @@ test("a stored transcript is not said to be deleted because its last correction 
   await expect(row(page, 0)).toContainText("Bonsoir");
 });
 
+test("the cuts are played once the box is unticked, even after moving in the media", async ({ page }) => {
+  await page.goto("./");
+  await pick(page).setInputFiles(wav("long.wav", 30));
+  await expect(page.locator(".tracklist")).toContainText("Sound of 30 s.");
+  await importCuts(page, [[1, 10], [12, 28]]);
+  await page.getByLabel("Play without the cuts").check();
+  const player = page.locator("audio, video");
+  await player.evaluate((p: HTMLMediaElement) => {
+    p.muted = true;
+    return p.play();
+  });
+  const time = () => player.evaluate((p: HTMLMediaElement) => p.currentTime);
+  await expect.poll(time).toBeGreaterThan(10);
+  await page.getByLabel("Play without the cuts").uncheck();
+  await page.waitForTimeout(3000);
+  expect(await time()).toBeLessThan(20);
+});
+
 test("files agreed to be sent to one provider wait again when another one is set up", async ({ page }) => {
   const sent: string[] = [];
   let release = () => {};
