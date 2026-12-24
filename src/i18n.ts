@@ -9,7 +9,23 @@ export type Lang = "en" | "fr";
 const KEY = "verbatim-lang";
 const listeners = new Set<() => void>();
 
+/** `?lang=fr` in the address, as the French page links here: the language of this visit, never saved. */
+function askedLang(): Lang | null {
+  const asked = typeof location === "undefined" ? null : new URLSearchParams(location.search).get("lang");
+  return asked === "en" || asked === "fr" ? asked : null;
+}
+
+/** Takes `?lang=` out of the address: a language picked here wins over it, after a reload too. */
+function forgetAskedLang(): void {
+  const url = new URL(location.href);
+  if (!url.searchParams.has("lang")) return;
+  url.searchParams.delete("lang");
+  history.replaceState(history.state, "", url);
+}
+
 function initial(): Lang {
+  const asked = askedLang();
+  if (asked) return asked;
   try {
     const saved = localStorage.getItem(KEY);
     if (saved === "en" || saved === "fr") return saved;
@@ -21,6 +37,7 @@ let lang: Lang = initial();
 if (typeof document !== "undefined") document.documentElement.lang = lang;
 
 export function setLang(next: Lang) {
+  forgetAskedLang();
   lang = next;
   document.documentElement.lang = next;
   try {

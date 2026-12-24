@@ -27,4 +27,20 @@ test.describe("a French browser", () => {
     await expect(page.locator("html")).toHaveAttribute("lang", "fr");
     await expect(page.getByRole("button", { name: "FR" })).toHaveAttribute("aria-pressed", "true");
   });
+
+  test("the French page opens the app in French for that visit, and a language picked there wins", async ({ page }) => {
+    const html = page.locator("html");
+    await page.goto("./about/fr/index.html");
+    await page.getByRole("link", { name: "Ouvrir verbatim" }).click();
+    await expect(html).toHaveAttribute("lang", "fr");
+    expect(await page.evaluate(() => localStorage.getItem("verbatim-lang"))).toBeNull();
+    await page.goto("./?lang=fr&kept=1");
+    await expect(html).toHaveAttribute("lang", "fr");
+    await page.getByRole("button", { name: "EN", exact: true }).click();
+    await expect(page).toHaveURL(/\?kept=1/);
+    await page.reload();
+    await expect(html).toHaveAttribute("lang", "en");
+    await page.goto("./?lang=xx");
+    await expect(html).toHaveAttribute("lang", "en");
+  });
 });
