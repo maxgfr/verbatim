@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from "react";
 import { llm, loadLlm } from "./ai/byok.ts";
 import type { EditorApi } from "./editor.tsx";
 import { replaceTexts } from "./engine/corrections.ts";
-import { getDoc } from "./engine/store.ts";
+import { type Change, getDoc, ofSameText, sameText } from "./engine/store.ts";
+import type { Doc } from "./engine/types.ts";
 import { languageLabel, useLang } from "./i18n.ts";
 
 const TARGETS = ["en", "fr", "de", "es", "it", "pt", "nl", "pl", "uk", "ja", "zh", "ar"];
@@ -49,6 +50,15 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
     }
   }
 
+  /** Keep what the model made of `asked`, unless the file was transcribed again while it worked. */
+  function keep(asked: Doc, change: Change) {
+    const now = getDoc(asked.id);
+    if (now && !sameText(now, asked)) {
+      throw new Error(t("The file was transcribed again meanwhile, and this was made from the old text: it was not kept.", "Le fichier a été retranscrit entre-temps, et ceci venait de l'ancien texte : rien n'a été gardé."));
+    }
+    api.update(ofSameText(asked, change));
+  }
+
   const ai = () => import("./ai/byok.ts");
   const custom = !!saved.customEndpoint;
   const provider = custom ? saved.customEndpoint : (saved.providerName ?? saved.providerId);
@@ -67,7 +77,7 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
           onClick={() =>
             void run("summary", async (signal) => {
               const summary = await (await ai()).summarize(api.doc, lang, signal);
-              api.update((d) => ({ ...d, summary }));
+              keep(api.doc, (d) => ({ ...d, summary }));
             })
           }
         >
@@ -80,7 +90,7 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
           onClick={() =>
             void run("chapters", async (signal) => {
               const chapters = await (await ai()).chapters(api.doc, lang, signal);
-              api.update((d) => ({ ...d, chapters }));
+              keep(api.doc, (d) => ({ ...d, chapters }));
             })
           }
         >
@@ -94,7 +104,7 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
             void run("cleanup", async (signal) => {
               const before = api.doc.transcript.segments.map((x) => x.text);
               const after = await (await ai()).cleanUp(api.doc, setProgress, signal);
-              api.update((d) => ({ ...replaceTexts(d, before, after), cleanup: { before, after } }));
+              keep(api.doc, (d) => ({ ...replaceTexts(d, before, after), cleanup: { before, after } }));
             })
           }
         >
@@ -130,9 +140,7 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
           onClick={() =>
             void run("translate", async (signal) => {
               const lines = await (await ai()).translate(api.doc, target, setProgress, signal);
-              // The file was transcribed again meanwhile: these lines are not that text's.
-              if (getDoc(api.doc.id)?.transcript.segments.length !== lines.length) return;
-              api.update((d) => ({ ...d, translations: { ...d.translations, [target]: lines } }));
+              keep(api.doc, (d) => ({ ...d, translations: { ...d.translations, [target]: lines } }));
               onShow(target);
             })
           }

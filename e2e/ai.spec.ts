@@ -80,6 +80,48 @@ test("an edit described by content is planned by the model, shown, then applied"
   expect(JSON.stringify(bodies[0]!.messages)).toContain("Instruction: enlève le passage sur le prix");
 });
 
+test("a summary of the old text is not put on a file transcribed again meanwhile", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let asked = false;
+  await page.route("https://api.anthropic.com/**", async (route) => {
+    asked = true;
+    await held;
+    await answer("A clip about the old text.")(route);
+  });
+  await page.goto("./");
+  const id = await seedDoc(page);
+  await setUpAnthropic(page);
+  await page.goto(`./#/t/${id}`);
+  await page.getByRole("tab", { name: "AI" }).click();
+  await page.getByRole("button", { name: "Summarize" }).click();
+  await expect.poll(() => asked).toBe(true);
+  // Another tab transcribes the file again.
+  await page.evaluate(
+    (id) =>
+      new Promise<void>((done) => {
+        indexedDB.open("verbatim", 1).onsuccess = (e) => {
+          const t = (e.target as IDBOpenDBRequest).result.transaction("docs", "readwrite");
+          t.oncomplete = () => {
+            new BroadcastChannel("verbatim-docs").postMessage(id);
+            done();
+          };
+          const store = t.objectStore("docs");
+          store.get(id).onsuccess = (got) => {
+            const doc = (got.target as IDBRequest).result;
+            const segments = doc.transcript.segments.map((s: object, i: number) => ({ ...s, text: `Heard anew ${i}.` }));
+            store.put({ ...doc, updatedAt: doc.updatedAt + 1000, transcript: { ...doc.transcript, text: "Heard anew.", segments, words: [] } });
+          };
+        };
+      }),
+    id,
+  );
+  await expect(page.getByText("Heard anew 0.")).toBeVisible();
+  release();
+  await expect(page.locator(".ai-panel [role=status]")).toContainText("transcribed again meanwhile");
+  await expect(page.getByText("A clip about the old text.")).toHaveCount(0);
+});
+
 /** The seeded transcript, `count` segments long, each of about a hundred characters. */
 const lengthen = (page: Page, id: string, count: number) =>
   page.evaluate(

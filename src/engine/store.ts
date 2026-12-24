@@ -73,6 +73,10 @@ export function mergeDocs(stored: Doc[], mine: Doc[]): Doc[] {
 
 /** A change to a document. It is made here at once, and made again on the stored copy when another tab wrote that first. */
 export type Change = (d: Doc) => Doc;
+/** Both hold the same transcription, corrected or not: a correction changes the segments, never the text as first heard. */
+export const sameText = (a: Doc, b: Doc): boolean => a.transcript.text === b.transcript.text && a.transcript.language === b.transcript.language;
+/** A change made from the text of `asked`: nothing once the file was transcribed again, here or in another tab. */
+export const ofSameText = (asked: Doc, change: Change): Change => (d) => (sameText(d, asked) ? change(d) : d);
 /** The changes made here that are not on the disk: on their way, or refused. */
 const pending = new Map<string, Change[]>();
 /** When each document was last changed, as this tab last saw it on the disk. None: it never got there. */
