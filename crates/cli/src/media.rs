@@ -323,7 +323,7 @@ pub fn stream_signature(path: &Path) -> Result<String> {
             "-show_data_hash",
             "MD5",
             "-show_entries",
-            "stream=codec_type,codec_name,profile,width,height,r_frame_rate,pix_fmt,time_base,sample_rate,channels,extradata_hash",
+            "stream=codec_type,codec_name,profile,width,height,r_frame_rate,pix_fmt,time_base,sample_rate,channels,extradata_hash:stream_side_data=rotation",
             "-of",
             "csv=p=0",
         ])
@@ -490,6 +490,29 @@ fn first_video(probe: &Probe) -> Option<(u64, u64, String)> {
     ))
 }
 
+/// A phone films upright by asking the player to turn a wide picture, as ffmpeg does when it re-encodes it.
+fn turned_aside(path: &Path) -> Result<bool> {
+    let out = tool("ffprobe")?
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream_side_data=rotation",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path)
+        .output()
+        .context("running ffprobe")?;
+    let angle = String::from_utf8_lossy(&out.stdout);
+    Ok(matches!(
+        angle.trim().trim_matches(','),
+        "90" | "-90" | "270" | "-270"
+    ))
+}
+
 /// Join files that are encoded differently: re-encoded to the first one's size and frame rate.
 pub fn concat_reencode(
     inputs: &[PathBuf],
@@ -503,7 +526,12 @@ pub fn concat_reencode(
     if videos != 0 && videos != probes.len() {
         bail!("some of these files have a picture and others do not: they cannot be joined");
     }
-    let size = probes.first().and_then(first_video);
+    let mut size = probes.first().and_then(first_video);
+    if let (Some((w, h, _)), Some(first)) = (&mut size, inputs.first())
+        && turned_aside(first)?
+    {
+        std::mem::swap(w, h);
+    }
     let video = size.is_some() && !audio_only(out) && !encode.no_video;
     let audio = !encode.no_audio;
     something_left(video, audio)?;

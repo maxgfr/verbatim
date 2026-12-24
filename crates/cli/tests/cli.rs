@@ -1035,3 +1035,51 @@ fn what_is_left_out_is_left_out_of_copies_and_joins_too() {
         assert!(!out.exists());
     }
 }
+
+#[test]
+fn an_upright_video_stays_upright_when_joined() {
+    if !has_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    // As a phone films: a wide picture, and the instruction to turn it.
+    let upright = dir.path().join("upright.mp4");
+    let made = Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-display_rotation", "90", "-i"])
+        .arg(fixture("talk.mp4"))
+        .args(["-t", "1", "-c", "copy"])
+        .arg(&upright)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let source = text(&upright);
+    let out = dir.path().join("joined.mp4");
+    let run = verbatim(&[
+        "concat",
+        "-q",
+        &source,
+        &source,
+        "--reencode",
+        "--preset",
+        "ultrafast",
+        "-o",
+        &text(&out),
+    ]);
+    assert!(run.status.success(), "{run:?}");
+    let probe = Command::new("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0"])
+        .args(["-show_entries", "stream=width,height", "-of", "json"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&probe.stdout).unwrap();
+    let picture = &v["streams"][0];
+    assert!(
+        picture["height"].as_u64() > picture["width"].as_u64(),
+        "{picture}"
+    );
+    // Copied after a wide one, it would lie on its side.
+    let wide = text(&fixture("talk.mp4"));
+    let mixed = verbatim(&["concat", "-q", &wide, &source, "-o", &text(&out)]);
+    assert!(err(mixed).contains("--reencode"));
+}
