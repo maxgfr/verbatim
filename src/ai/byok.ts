@@ -39,6 +39,13 @@ export function savedSettings(): LlmSettings | null {
   return s && isConfigured(s) ? (s as LlmSettings) : null;
 }
 
+/** Who receives what is sent: the server's address, else the provider. */
+export async function provider(): Promise<string | null> {
+  await loadLlm();
+  const s = savedSettings();
+  return s ? s.customEndpoint || (s.providerId ?? null) : null;
+}
+
 function settings(): LlmSettings {
   const s = savedSettings();
   if (!s) throw new Error(tr("Set up an AI provider first (AI settings).", "Configurez d'abord un fournisseur d'IA (réglages IA)."));

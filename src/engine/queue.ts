@@ -12,6 +12,8 @@ export interface Job {
   file: File;
   engine: Engine;
   language: string;
+  /** Who the user agreed to send it to. */
+  to?: Promise<string | null>;
   /** "asking": it would be sent to the user's provider, and waits for their word (`answerUpload`). */
   state: "asking" | "waiting" | "running" | "done" | "error" | "cancelled";
   stage?: Stage;
@@ -30,6 +32,8 @@ function set(next: Job[]) {
 }
 const patch = (key: string, p: Partial<Job>) => set(jobs.map((j) => (j.key === key ? { ...j, ...p } : j)));
 const stateOf = (key: string) => jobs.find((j) => j.key === key)?.state;
+/** Who a file sent now would go to. */
+const provider = () => import("../ai/byok.ts").then((m) => m.provider(), () => null);
 const atHome = () => /^#?\/?$/.test(location.hash);
 
 async function pump() {
@@ -40,6 +44,11 @@ async function pump() {
     current = new AbortController();
     patch(key, { state: "running" });
     try {
+      // Another provider was set up since they said yes: that was not for this one.
+      if (job.engine.kind === "cloud" && (await job.to) !== (await provider())) {
+        if (stateOf(key) === "running") patch(key, { state: "asking" });
+        continue;
+      }
       const doc = await transcribeFile(file, job.engine, job.language, (stage) => patch(key, { stage }), current.signal);
       media.set(doc.id, file);
       // Kept in memory even when the storage is full; the shell then says so.
@@ -66,13 +75,14 @@ export function enqueue(files: File[], engine: Engine, language: string) {
 
 /** What to do with the files that wait for a word: send them, run them with an engine of this device, or drop them (null). */
 export function answerUpload(engine: Engine | null, language: string) {
-  set(jobs.map((j) => (j.state !== "asking" ? j : engine ? { ...j, state: "waiting", engine, language } : { ...j, state: "cancelled" })));
+  const to = engine?.kind === "cloud" ? provider() : undefined;
+  set(jobs.map((j) => (j.state !== "asking" ? j : engine ? { ...j, state: "waiting", engine, language, to } : { ...j, state: "cancelled" })));
   void pump();
 }
 
 /** Run a failed file again, with the settings of now. */
 export function retry(key: string, engine: Engine, language: string) {
-  // One already sent is sent again without asking twice.
+  // One already sent is sent again without asking twice, to the same provider (`pump`).
   const sent = jobs.find((j) => j.key === key)?.engine.kind === "cloud";
   patch(key, { state: sent ? "waiting" : entry(engine), error: undefined, stage: undefined, engine, language });
   void pump();

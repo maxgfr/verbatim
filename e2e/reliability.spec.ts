@@ -451,3 +451,39 @@ test("a stored transcript is not said to be deleted because its last correction 
   await page.getByRole("link", { name: "talk.mp4", exact: true }).click();
   await expect(row(page, 0)).toContainText("Bonsoir");
 });
+
+test("files agreed to be sent to one provider wait again when another one is set up", async ({ page }) => {
+  const sent: string[] = [];
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const heard = { text: "From the provider.", language: "english", duration: 2, words: ["From", "the", "provider."].map((word, i) => ({ word, start: i * 0.5, end: i * 0.5 + 0.4 })) };
+  await page.route("https://api.openai.com/**", async (r) => {
+    sent.push("OpenAI");
+    await held;
+    await r.fulfill({ json: heard });
+  });
+  await page.route("https://api.groq.com/**", (r) => {
+    sent.push("Groq");
+    return r.fulfill({ json: heard });
+  });
+  await page.addInitScript(() => localStorage.setItem("verbatim-engine", "cloud"));
+  const use = async (provider: string) => {
+    await page.goto("./#/ai");
+    await page.locator(".fields select").first().selectOption({ label: provider });
+    await page.locator("input[type=password]").fill("test-key-not-real");
+    await page.getByRole("button", { name: "Save" }).click();
+    await expect(page.getByRole("status")).toContainText("Saved.");
+    await page.goto("./#/");
+  };
+  await use("OpenAI");
+  await pick(page).setInputFiles([wav("one.wav", 2), wav("two.wav", 2)]);
+  await page.getByRole("button", { name: "Send the 2 files" }).click();
+  await expect.poll(() => sent).toEqual(["OpenAI"]);
+  await use("Groq");
+  release();
+  await expect(page.getByRole("alert")).toContainText("Send this file to your AI provider?");
+  expect(sent).toEqual(["OpenAI"]);
+  await page.getByRole("button", { name: "Send the file" }).click();
+  await expect(page.locator(".job.done")).toHaveCount(2);
+  expect(sent).toEqual(["OpenAI", "Groq"]);
+});
