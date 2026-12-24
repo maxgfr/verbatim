@@ -7,10 +7,7 @@
 [![CI](https://github.com/maxgfr/verbatim/actions/workflows/ci.yml/badge.svg)](https://github.com/maxgfr/verbatim/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/maxgfr/verbatim)](https://github.com/maxgfr/verbatim/releases)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/editor-dark.webp">
-  <img alt="The verbatim editor: the video and its graduated timeline on the left with one cut tinted, the transcript set as a numbered tracklist on the right with the playing word underlined and the cut words struck through" src="docs/editor-light.webp">
-</picture>
+[![Demo: in the transcript of a short talk, a wrong sentence is selected and deleted, long pauses go, and the shorter video is saved](docs/demo.webp)](https://verbatim.maxgfr.fr/)
 
 ## Why
 
