@@ -508,6 +508,17 @@ test("a corrected translation never replaces the text of a new transcription", a
   await expect(row(page, 0)).toContainText("Heard anew 0.");
 });
 
+test("a correction being typed is kept by the browser's Back button", async ({ page }) => {
+  await openSeeded(page);
+  await page.getByRole("link", { name: "History" }).click();
+  await page.getByRole("link", { name: "talk.mp4", exact: true }).click();
+  await page.getByRole("button", { name: "Correct segment 1" }).click({ force: true });
+  await page.getByLabel("Text of segment 1").fill("Bonsoir.");
+  await page.goBack();
+  await page.getByRole("link", { name: "talk.mp4", exact: true }).click();
+  await expect(row(page, 0)).toContainText("Bonsoir.");
+});
+
 test("the cuts are played once the box is unticked, even after moving in the media", async ({ page }) => {
   await page.goto("./");
   await pick(page).setInputFiles(wav("long.wav", 30));

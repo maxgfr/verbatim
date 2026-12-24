@@ -75,7 +75,8 @@ const glued = (word: string, prev: string) => /^[,.!?;:)…%]/.test(word) || /['
 const inCut = (cuts: Range[], a: number, b: number) => cuts.some(([x, y]) => a >= x - 0.01 && b <= y + 0.01);
 
 /**
- * The field a text is corrected in. What was typed goes to the text the field was opened on, whatever the page shows by then: a translation, or
+ * The field a text is corrected in. What was typed is kept however the field goes: left, or taken away with the page (the
+ * browser's Back button). It goes to the text the field was opened on, whatever the page shows by then: a translation, or
  * a new transcription, may have come meanwhile.
  */
 function TextField({ text, label, onSave, onClose }: { text: string; label: string; onSave: (value: string) => void; onClose: () => void }) {
@@ -86,6 +87,7 @@ function TextField({ text, label, onSave, onClose }: { text: string; label: stri
     typed.current = opened.text;
     if (value !== opened.text.trim()) opened.onSave(value);
   };
+  useEffect(() => save, []);
   return (
     <textarea
       className="track-edit"
