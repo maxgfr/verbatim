@@ -37,10 +37,10 @@ export function resolveEngine(id: EngineId, language: string): Engine {
   }
 }
 
-/** Download in MB, or 0 for the cloud. */
-export function engineSize(e: Engine): number {
+/** Download in MB, or 0 for the cloud. Whisper takes larger files where the browser has WebGPU. */
+export function engineSize(e: Engine, webgpu: boolean): number {
   if (e.kind === "nemo") return NEMO_MODELS[e.model].size;
-  if (e.kind === "whisper") return WHISPER_PRESETS[e.preset].size;
+  if (e.kind === "whisper") return webgpu ? WHISPER_PRESETS[e.preset].size : WHISPER_PRESETS[e.preset].wasmSize;
   return 0;
 }
 

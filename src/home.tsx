@@ -1,6 +1,7 @@
 // The sleeve: drop a file, see what it will cost, start. Several files queue
 // and run one after the other (engine/queue.ts).
 
+import { hasWebGpu } from "llm-connect/whisper";
 import { useEffect, useRef, useState } from "react";
 import { cachedEngines, type Engine, ENGINE_IDS, engineLabel, engineProblem, engineSize, type EngineId, LANGUAGES, resolveEngine } from "./engine/engines.ts";
 import { answerUpload, cancelQueue, enqueue, isBusy, type Job, retry, useJobs } from "./engine/queue.ts";
@@ -107,6 +108,7 @@ export function Home() {
   const [refused, setRefused] = useState("");
   const [over, setOver] = useState(false);
   const [cached, setCached] = useState<Set<string>>(new Set());
+  const [webgpu, setWebgpu] = useState(true);
   const input = useRef<HTMLInputElement>(null);
   const engine = resolveEngine(engineId, language);
   const problem = engineProblem(engine, language);
@@ -118,6 +120,9 @@ export function Home() {
   useEffect(() => {
     void cachedEngines().then(setCached);
   }, [jobs.length]);
+  useEffect(() => {
+    void hasWebGpu().then(setWebgpu);
+  }, []);
 
   function add(files: FileList | readonly File[]) {
     const all = [...files];
@@ -229,7 +234,7 @@ export function Home() {
           ) : (
             <>
               <strong>{engineLabel(engine)}</strong> ·{" "}
-              {cached.has(cacheKeyOf(engine)) ? t("on this device", "sur cet appareil") : t(`${engineSize(engine)} MB to download once`, `${engineSize(engine)} Mo à télécharger une fois`)}
+              {cached.has(cacheKeyOf(engine)) ? t("on this device", "sur cet appareil") : t(`${engineSize(engine, webgpu)} MB to download once`, `${engineSize(engine, webgpu)} Mo à télécharger une fois`)}
               {engine.kind === "nemo" && engine.model === "parakeet" && language === "auto" ? (
                 <> · {t("Parakeet finds the language itself. If the text comes out in another language, choose the spoken language and start again.", "Parakeet trouve la langue tout seul. Si le texte sort dans une autre langue, choisissez la langue parlée et relancez.")}</>
               ) : null}
@@ -262,7 +267,7 @@ export function Home() {
               </div>
               <p className="note">
                 {t("On this device:", "Sur cet appareil :")} {engineLabel(local)} ·{" "}
-                {cached.has(cacheKeyOf(local)) ? t("already here", "déjà là") : t(`${engineSize(local)} MB to download once`, `${engineSize(local)} Mo à télécharger une fois`)}
+                {cached.has(cacheKeyOf(local)) ? t("already here", "déjà là") : t(`${engineSize(local, webgpu)} MB to download once`, `${engineSize(local, webgpu)} Mo à télécharger une fois`)}
               </p>
             </div>
           ) : null}
