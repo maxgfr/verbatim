@@ -13,3 +13,18 @@ test("the home page states the cost and makes no request elsewhere", async ({ pa
   await expect(page.locator("html")).toHaveAttribute("lang", "fr");
   await w.assertClean();
 });
+
+test.describe("a French browser", () => {
+  test.use({ locale: "fr-FR" });
+
+  test("the app opens in English, and in French once it is picked", async ({ page }) => {
+    await page.goto("./");
+    await expect(page.locator("html")).toHaveAttribute("lang", "en");
+    await expect(page.getByRole("button", { name: "EN" })).toHaveAttribute("aria-pressed", "true");
+    expect(await page.evaluate(() => localStorage.getItem("verbatim-lang"))).toBeNull();
+    await page.getByRole("button", { name: "FR" }).click();
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("lang", "fr");
+    await expect(page.getByRole("button", { name: "FR" })).toHaveAttribute("aria-pressed", "true");
+  });
+});
