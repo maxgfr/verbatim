@@ -2,9 +2,9 @@
 //! the audio for the model, reading the duration, and cutting.
 
 use anyhow::{Context, Result, bail};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use verbatim_edl::Range;
 
 pub const SAMPLE_RATE: u32 = 16_000;
@@ -91,7 +91,7 @@ pub fn probe(path: &Path) -> Result<Probe> {
 
 /// The audio track as mono samples at 16 kHz.
 pub fn decode(path: &Path) -> Result<Vec<f32>> {
-    let mut child = tool("ffmpeg")?
+    let out = tool("ffmpeg")?
         .args(["-v", "error", "-nostdin", "-i"])
         .arg(path)
         .args([
@@ -104,17 +104,9 @@ pub fn decode(path: &Path) -> Result<Vec<f32>> {
             "f32le",
             "-",
         ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+        // Both pipes are read at once: a damaged file fills the errors' one before the sound ends.
+        .output()
         .context("running ffmpeg")?;
-    let mut bytes = Vec::new();
-    child
-        .stdout
-        .take()
-        .expect("piped")
-        .read_to_end(&mut bytes)?;
-    let out = child.wait_with_output()?;
     if !out.status.success() {
         bail!(
             "ffmpeg cannot decode {}: {}",
@@ -122,7 +114,8 @@ pub fn decode(path: &Path) -> Result<Vec<f32>> {
             String::from_utf8_lossy(&out.stderr).trim()
         );
     }
-    Ok(bytes
+    Ok(out
+        .stdout
         .as_chunks::<4>()
         .0
         .iter()

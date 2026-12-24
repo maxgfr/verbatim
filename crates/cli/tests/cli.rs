@@ -947,3 +947,39 @@ fn files_of_the_same_name_keep_their_own_transcripts() {
     }
     assert_eq!(std::fs::read_dir(&out).unwrap().count(), 6);
 }
+
+/// ffmpeg says a line for each damaged packet: more than a pipe holds, on a long file.
+#[cfg(unix)]
+#[test]
+fn a_very_damaged_file_does_not_hang() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let fake = dir.path().join("ffmpeg");
+    std::fs::write(
+        &fake,
+        "#!/bin/sh\n/usr/bin/head -c 300000 /dev/zero >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut child = bin()
+        .args(["transcribe", "-q", "--no-cache"])
+        .arg(fixture("talk.mp4"))
+        .env("PATH", dir.path())
+        .env("VERBATIM_HOME", dir.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let since = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if since.elapsed().as_secs() > 20 {
+            child.kill().unwrap();
+            panic!("still waiting for ffmpeg");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(!status.success());
+}
