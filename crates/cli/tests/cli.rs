@@ -983,3 +983,55 @@ fn a_very_damaged_file_does_not_hang() {
     };
     assert!(!status.success());
 }
+
+/// The kinds of streams a file holds, in order.
+fn streams(path: &std::path::Path) -> Vec<String> {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_type"])
+        .args(["-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| l.trim_matches(',').to_string())
+        .filter(|l| l == "video" || l == "audio")
+        .collect()
+}
+
+#[test]
+fn what_is_left_out_is_left_out_of_copies_and_joins_too() {
+    if !has_ffmpeg() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let source = text(&fixture("talk.mp4"));
+    let out = dir.path().join("out.mp4");
+    let to = text(&out);
+    let commands: [&[&str]; 3] = [
+        &["cut", &source, "--delete-first", "2", "--fast", "-o", &to],
+        &["concat", &source, &source, "-o", &to],
+        &[
+            "concat",
+            &source,
+            &source,
+            "--reencode",
+            "--preset",
+            "ultrafast",
+            "-o",
+            &to,
+        ],
+    ];
+    for command in commands {
+        for (option, left) in [("--no-audio", "video"), ("--no-video", "audio")] {
+            let run = verbatim(&[command, &["-q", option]].concat());
+            assert!(run.status.success(), "{command:?} {option}: {run:?}");
+            assert_eq!(streams(&out), [left], "{command:?} {option}");
+        }
+        std::fs::remove_file(&out).unwrap();
+        let neither = verbatim(&[command, &["-q", "--no-audio", "--no-video"]].concat());
+        assert!(err(neither).contains("neither video nor audio"));
+        assert!(!out.exists());
+    }
+}

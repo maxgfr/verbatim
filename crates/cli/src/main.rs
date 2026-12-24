@@ -1294,7 +1294,14 @@ fn run(cli: Cli) -> Result<()> {
                         quiet,
                     )?;
                 } else {
-                    media::concat(&files, &chapters, &output, quiet)?;
+                    media::concat(
+                        &files,
+                        &probes,
+                        &chapters,
+                        &output,
+                        &encode_of(&encode),
+                        quiet,
+                    )?;
                 }
                 if let Some(file) = &chapters_file {
                     std::fs::write(file, &lines)?;

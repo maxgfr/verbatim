@@ -155,6 +155,21 @@ fn audio_only(out: &Path) -> bool {
     )
 }
 
+fn something_left(video: bool, audio: bool) -> Result<()> {
+    if !video && !audio {
+        bail!("nothing to write: the result would have neither video nor audio");
+    }
+    Ok(())
+}
+
+/// The streams a copy leaves out.
+fn left_out(encode: &Encode) -> Vec<&'static str> {
+    [(encode.no_video, "-vn"), (encode.no_audio, "-an")]
+        .into_iter()
+        .filter_map(|(off, flag)| off.then_some(flag))
+        .collect()
+}
+
 /// Write `input` without the cut ranges to `out`.
 ///
 /// Exact (default): every kept range is trimmed and the pieces concatenated,
@@ -173,13 +188,15 @@ pub fn render(
         bail!("nothing would be left: every part of the media is cut");
     }
     if fast {
-        return render_fast(input, out, keeps, quiet);
+        something_left(
+            probe.has_video && !encode.no_video,
+            probe.has_audio && !encode.no_audio,
+        )?;
+        return render_fast(input, out, keeps, encode, quiet);
     }
     let video = probe.has_video && !audio_only(out) && !encode.no_video;
     let audio = probe.has_audio && !encode.no_audio;
-    if !video && !audio {
-        bail!("nothing to write: the result would have neither video nor audio");
-    }
+    something_left(video, audio)?;
     let mut graph = String::new();
     let mut inputs = String::new();
     for (i, k) in keeps.iter().enumerate() {
@@ -255,7 +272,13 @@ fn concat_quoted(path: &Path) -> Result<String> {
     Ok(abs.to_string_lossy().replace('\'', "'\\''"))
 }
 
-fn render_fast(input: &Path, out: &Path, keeps: &[Range], quiet: bool) -> Result<()> {
+fn render_fast(
+    input: &Path,
+    out: &Path,
+    keeps: &[Range],
+    encode: &Encode,
+    quiet: bool,
+) -> Result<()> {
     let list = std::env::temp_dir().join(format!("verbatim-{}.concat", std::process::id()));
     let quoted = concat_quoted(input)?;
     let mut body = String::from("ffconcat version 1.0\n");
@@ -280,6 +303,7 @@ fn render_fast(input: &Path, out: &Path, keeps: &[Range], quiet: bool) -> Result
         ])
         .arg(&list)
         .args(["-c", "copy", "-avoid_negative_ts", "make_zero"])
+        .args(left_out(encode))
         .arg(out)
         .status()
         .context("running ffmpeg")?;
@@ -345,7 +369,18 @@ pub fn chapters_metadata(chapters: &[Chapter]) -> String {
 }
 
 /// Write `inputs` end to end to `out`, streams copied, with a chapter for each.
-pub fn concat(inputs: &[PathBuf], chapters: &[Chapter], out: &Path, quiet: bool) -> Result<()> {
+pub fn concat(
+    inputs: &[PathBuf],
+    probes: &[Probe],
+    chapters: &[Chapter],
+    out: &Path,
+    encode: &Encode,
+    quiet: bool,
+) -> Result<()> {
+    something_left(
+        probes.iter().any(|p| p.has_video) && !encode.no_video,
+        probes.iter().any(|p| p.has_audio) && !encode.no_audio,
+    )?;
     let id = std::process::id();
     let list = std::env::temp_dir().join(format!("verbatim-{id}-join.concat"));
     let meta = std::env::temp_dir().join(format!("verbatim-{id}-join.ffmeta"));
@@ -381,6 +416,7 @@ pub fn concat(inputs: &[PathBuf], chapters: &[Chapter], out: &Path, quiet: bool)
             "-c",
             "copy",
         ])
+        .args(left_out(encode))
         .args(faststart(out))
         .arg(out)
         .status()
@@ -407,7 +443,7 @@ fn faststart(out: &Path) -> &'static [&'static str] {
 }
 
 /// The filter graph that brings every input to the first one's picture and sound, then joins them.
-fn normalize_graph(probes: &[Probe], size: Option<(u64, u64, String)>) -> String {
+fn normalize_graph(probes: &[Probe], size: Option<(u64, u64, String)>, audio: bool) -> String {
     let mut graph = String::new();
     let mut inputs = String::new();
     for (i, p) in probes.iter().enumerate() {
@@ -416,6 +452,9 @@ fn normalize_graph(probes: &[Probe], size: Option<(u64, u64, String)>) -> String
                 "[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p[v{i}];"
             ));
             inputs.push_str(&format!("[v{i}]"));
+        }
+        if !audio {
+            continue;
         }
         if p.has_audio {
             graph.push_str(&format!(
@@ -431,10 +470,12 @@ fn normalize_graph(probes: &[Probe], size: Option<(u64, u64, String)>) -> String
         inputs.push_str(&format!("[a{i}]"));
     }
     let video = u8::from(size.is_some());
-    let label = if size.is_some() { "[v][a]" } else { "[a]" };
     graph.push_str(&format!(
-        "{inputs}concat=n={}:v={video}:a=1{label}",
-        probes.len()
+        "{inputs}concat=n={}:v={video}:a={}{}{}",
+        probes.len(),
+        u8::from(audio),
+        if size.is_some() { "[v]" } else { "" },
+        if audio { "[a]" } else { "" },
     ));
     graph
 }
@@ -463,8 +504,10 @@ pub fn concat_reencode(
         bail!("some of these files have a picture and others do not: they cannot be joined");
     }
     let size = probes.first().and_then(first_video);
-    let video = size.is_some() && !audio_only(out);
-    let graph = normalize_graph(probes, size.filter(|_| video));
+    let video = size.is_some() && !audio_only(out) && !encode.no_video;
+    let audio = !encode.no_audio;
+    something_left(video, audio)?;
+    let graph = normalize_graph(probes, size.filter(|_| video), audio);
     let meta = std::env::temp_dir().join(format!("verbatim-{}-join.ffmeta", std::process::id()));
     std::fs::write(&meta, chapters_metadata(chapters))?;
     let mut cmd = tool("ffmpeg")?;
@@ -487,9 +530,11 @@ pub fn concat_reencode(
         cmd.args(["-map", "[v]"]);
         video_encoder_args(&mut cmd, encode);
     }
-    cmd.args(["-map", "[a]"]);
-    if !audio_only(out) {
-        cmd.args(["-c:a", "aac", "-b:a", &encode.audio_bitrate]);
+    if audio {
+        cmd.args(["-map", "[a]"]);
+        if !audio_only(out) {
+            cmd.args(["-c:a", "aac", "-b:a", &encode.audio_bitrate]);
+        }
     }
     let status = cmd
         .args(faststart(out))
