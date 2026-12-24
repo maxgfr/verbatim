@@ -1095,3 +1095,19 @@ fn a_json_that_is_no_transcript_is_refused() {
     assert!(err(run).contains("is not a transcript"));
     assert!(std::fs::read_to_string(&subs).unwrap().contains("Bonjour"));
 }
+
+#[test]
+fn an_export_follows_the_extension_of_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let json = text(&fixture("talk.json"));
+    let write = |name: &str| {
+        let out = dir.path().join(name);
+        let run = verbatim(&["export", &json, "-o", &text(&out)]);
+        assert!(run.status.success(), "{run:?}");
+        std::fs::read_to_string(&out).unwrap()
+    };
+    assert!(write("talk.vtt").starts_with("WEBVTT"));
+    assert!(write("talk.srt").starts_with("1\n"));
+    let printed = verbatim(&["export", &json]).stdout;
+    assert!(printed.starts_with(b"1\n"));
+}

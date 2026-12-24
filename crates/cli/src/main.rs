@@ -91,8 +91,9 @@ enum Command {
     /// Turn a transcript JSON (from `verbatim transcribe -f json` or the site) into another format.
     Export {
         transcript: PathBuf,
-        #[arg(long, short, default_value = "srt")]
-        format: String,
+        /// By default what the output's extension says, else srt.
+        #[arg(long, short)]
+        format: Option<String>,
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
@@ -472,7 +473,8 @@ fn doc_for(media: &Path, transcript: Transcript) -> ExportDoc {
     }
 }
 
-fn formats(given: &[String], output: Option<&Path>) -> Result<Vec<Format>> {
+/// The formats asked for, else what the output's extension says, else `fallback`.
+fn formats(given: &[String], output: Option<&Path>, fallback: Format) -> Result<Vec<Format>> {
     let mut out = Vec::new();
     for f in given.iter().flat_map(|f| f.split(',')) {
         out.push(Format::parse(f.trim()).with_context(|| {
@@ -484,7 +486,7 @@ fn formats(given: &[String], output: Option<&Path>) -> Result<Vec<Format>> {
             output
                 .and_then(|o| o.extension())
                 .and_then(|e| Format::parse(&e.to_string_lossy()))
-                .unwrap_or(Format::Txt),
+                .unwrap_or(fallback),
         );
     }
     Ok(out)
@@ -1057,7 +1059,7 @@ fn run(cli: Cli) -> Result<()> {
             speech,
         } => {
             let inputs = expand_inputs(&media)?;
-            let formats = formats(&format, output.as_deref())?;
+            let formats = formats(&format, output.as_deref(), Format::Txt)?;
             let output = output.filter(|o| o != Path::new("-"));
             if inputs.len() > 1 {
                 match &output {
@@ -1127,7 +1129,7 @@ fn run(cli: Cli) -> Result<()> {
             output,
         } => {
             let doc = read_transcript(&transcript)?;
-            let formats = formats(&[format], output.as_deref())?;
+            let formats = formats(format.as_slice(), output.as_deref(), Format::Srt)?;
             let stem = transcript
                 .file_stem()
                 .map_or_else(|| "transcript".into(), |s| s.to_string_lossy().into_owned());
