@@ -452,6 +452,62 @@ test("a stored transcript is not said to be deleted because its last correction 
   await expect(row(page, 0)).toContainText("Bonsoir");
 });
 
+/** As another tab does it: the file transcribed again, each segment at the same time, and what came from the old text gone. */
+const transcribedAgain = (page: Page, id: string) =>
+  page.evaluate(
+    (id) =>
+      new Promise<void>((done) => {
+        indexedDB.open("verbatim", 1).onsuccess = (e) => {
+          const t = (e.target as IDBOpenDBRequest).result.transaction("docs", "readwrite");
+          t.oncomplete = () => {
+            new BroadcastChannel("verbatim-docs").postMessage(id);
+            done();
+          };
+          const store = t.objectStore("docs");
+          store.get(id).onsuccess = (got) => {
+            const { translations: _, ...doc } = (got.target as IDBRequest).result;
+            const segments = doc.transcript.segments.map((s: object, i: number) => ({ ...s, text: `Heard anew ${i}.` }));
+            store.put({ ...doc, updatedAt: Date.now() + 1000, transcript: { ...doc.transcript, text: "Heard anew.", segments, words: [] } });
+          };
+        };
+      }),
+    id,
+  );
+
+test("a field left open does not put the old text back on a new transcription", async ({ page }) => {
+  const id = await openSeeded(page);
+  await page.getByRole("button", { name: "Correct segment 1" }).click({ force: true });
+  await transcribedAgain(page, id);
+  await expect(row(page, 1)).toContainText("Heard anew 1.");
+  await page.getByLabel("Text of segment 1").press("Enter");
+  await expect(row(page, 0)).toContainText("Heard anew 0.");
+});
+
+test("a corrected translation never replaces the text of a new transcription", async ({ page }) => {
+  const id = await openSeeded(page);
+  await page.evaluate(
+    (id) =>
+      new Promise<void>((done) => {
+        indexedDB.open("verbatim", 1).onsuccess = (e) => {
+          const store = (e.target as IDBOpenDBRequest).result.transaction("docs", "readwrite").objectStore("docs");
+          store.get(id).onsuccess = (got) => {
+            const doc = (got.target as IDBRequest).result;
+            store.put({ ...doc, updatedAt: Date.now() + 500, translations: { en: ["Hello.", "Um.", "Today.", "First.", "Second.", "Thanks."] } }).onsuccess = () => done();
+          };
+        };
+      }),
+    id,
+  );
+  await reload(page);
+  await page.locator(".sheet-tools select").selectOption("en");
+  await page.getByRole("button", { name: "Correct segment 1" }).click({ force: true });
+  await page.getByLabel("Text of segment 1").fill("Good evening.");
+  await transcribedAgain(page, id);
+  await expect(row(page, 1)).toContainText("Heard anew 1.");
+  await page.getByLabel("Text of segment 1").press("Enter");
+  await expect(row(page, 0)).toContainText("Heard anew 0.");
+});
+
 test("the cuts are played once the box is unticked, even after moving in the media", async ({ page }) => {
   await page.goto("./");
   await pick(page).setInputFiles(wav("long.wav", 30));

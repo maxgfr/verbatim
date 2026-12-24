@@ -176,3 +176,26 @@ test("the summary and the chapters of a long recording cover it to the end", asy
   await expect(page.locator(".proposal")).toContainText("Cut the prices.");
   await expect(page.locator(".proposal")).toContainText("its end was not looked at");
 });
+
+test("a correction being typed when a translation arrives goes to the text it was typed in", async ({ page }) => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route("https://api.anthropic.com/**", async (route) => {
+    await held;
+    await answer('["Hello and welcome.", "Um.", "Today.", "First.", "Second.", "Thanks."]')(route);
+  });
+  await page.goto("./");
+  const id = await seedDoc(page);
+  await setUpAnthropic(page);
+  await page.goto(`./#/t/${id}`);
+  await page.getByRole("tab", { name: "AI" }).click();
+  await page.getByRole("button", { name: "Translate", exact: true }).click();
+  await page.getByRole("button", { name: "Correct segment 1" }).click({ force: true });
+  await page.getByLabel("Text of segment 1").fill("Bonsoir et bienvenue.");
+  release();
+  await expect(page.locator('li[data-s="4"]')).toContainText("Second.");
+  await page.getByLabel("Text of segment 1").press("Enter");
+  await expect(page.locator('li[data-s="0"]')).toContainText("Hello and welcome.");
+  await page.locator(".sheet-tools select").selectOption("");
+  await expect(page.locator('li[data-s="0"]')).toContainText("Bonsoir et bienvenue.");
+});

@@ -74,6 +74,46 @@ const glued = (word: string, prev: string) => /^[,.!?;:)…%]/.test(word) || /['
 
 const inCut = (cuts: Range[], a: number, b: number) => cuts.some(([x, y]) => a >= x - 0.01 && b <= y + 0.01);
 
+/**
+ * The field a text is corrected in. What was typed goes to the text the field was opened on, whatever the page shows by then: a translation, or
+ * a new transcription, may have come meanwhile.
+ */
+function TextField({ text, label, onSave, onClose }: { text: string; label: string; onSave: (value: string) => void; onClose: () => void }) {
+  const [opened] = useState({ text, onSave });
+  const typed = useRef(text);
+  const save = () => {
+    const value = typed.current.trim();
+    typed.current = opened.text;
+    if (value !== opened.text.trim()) opened.onSave(value);
+  };
+  return (
+    <textarea
+      className="track-edit"
+      defaultValue={text}
+      rows={Math.max(2, Math.ceil(text.length / 60))}
+      aria-label={label}
+      // oxlint-disable-next-line jsx-a11y/no-autofocus
+      autoFocus
+      onChange={(e) => (typed.current = e.currentTarget.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          // Given up: leaving the field must not keep it.
+          typed.current = opened.text;
+          onClose();
+        }
+        if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+      onBlur={() => {
+        save();
+        onClose();
+      }}
+    />
+  );
+}
+
 const TABS = ["montage", "ai", "export"] as const;
 type Tab = (typeof TABS)[number];
 
@@ -229,19 +269,17 @@ export function Editor({ id }: { id: string }) {
   }, [duration, update]);
   const undo = history.current.length ? undoCut : null;
 
-  /** A segment's text as corrected, in the language on screen. */
+  /** The text of the segment starting at `start` as corrected: its translation into `into`, or the original. */
   const correct = useCallback(
-    (i: number, value: string) => {
-      const start = getDoc(id)?.transcript.segments[i]?.start;
+    (i: number, start: number, into: string, value: string) =>
       update((d) => {
-        // Transcribed again in another tab: this is not a correction of that text.
-        if (d.transcript.segments[i]?.start !== start) return d;
-        const shown = view ? d.translations?.[view] : undefined;
-        if (view && shown) return { ...d, translations: { ...d.translations, [view]: d.transcript.segments.map((s, j) => (j === i ? value : (shown[j] ?? s.text))) } };
+        const shown = d.translations?.[into];
+        // Transcribed again meanwhile, here or in another tab: this is not a correction of that text.
+        if (d.transcript.segments[i]?.start !== start || (into && !shown)) return d;
+        if (shown) return { ...d, translations: { ...d.translations, [into]: d.transcript.segments.map((s, j) => (j === i ? value : (shown[j] ?? s.text))) } };
         return { ...d, transcript: { ...d.transcript, segments: d.transcript.segments.map((x, j) => (j === i ? corrected(x, value) : x)) } };
-      });
-    },
-    [id, update, view],
+      }),
+    [update],
   );
 
   /** The selected words as a range, or null. */
@@ -325,29 +363,11 @@ export function Editor({ id }: { id: string }) {
               {clock(s.start)}
             </button>
             {editing === i ? (
-              <textarea
-                className="track-edit"
-                defaultValue={text}
-                rows={Math.max(2, Math.ceil(text.length / 60))}
-                aria-label={t(`Text of segment ${i + 1}`, `Texte du segment ${i + 1}`)}
-                // oxlint-disable-next-line jsx-a11y/no-autofocus
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    // Given up: leaving the field must not keep it.
-                    e.currentTarget.value = text;
-                    setEditing(null);
-                  }
-                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    e.currentTarget.blur();
-                  }
-                }}
-                onBlur={(e) => {
-                  const value = e.currentTarget.value.trim();
-                  if (value !== text.trim()) correct(i, value);
-                  setEditing(null);
-                }}
+              <TextField
+                text={text}
+                label={t(`Text of segment ${i + 1}`, `Texte du segment ${i + 1}`)}
+                onSave={(value) => correct(i, s.start, translation ? view : "", value)}
+                onClose={() => setEditing(null)}
               />
             ) : (
               <p className="track-text" lang={(translation && view) || language}>
