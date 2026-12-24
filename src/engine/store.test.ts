@@ -23,3 +23,12 @@ test("what a model wrote from a text stays with that text", () => {
   const again = doc("Le prix", "fr");
   expect(summarize(again)).toBe(again);
 });
+
+test("a translation is not kept on the same words cut into other segments", () => {
+  const two = doc("Hello. Bye.", "en");
+  two.transcript.segments = [{ text: "Hello.", start: 0, end: 1 }, { text: "Bye.", start: 1, end: 2 }];
+  const again = doc("Hello. Bye.", "en");
+  const translate = ofSameText(two, (d) => ({ ...d, translations: { fr: ["Bonjour.", "Au revoir."] } }));
+  expect(translate(two).translations?.fr).toHaveLength(2);
+  expect(translate(again)).toBe(again);
+});
