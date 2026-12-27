@@ -21,6 +21,10 @@ const others = (id: string, draft: Correction) => (drafts.get(id) ?? NONE).filte
 
 export const keepDraft = (id: string, draft: Draft) => put(id, [...others(id, draft), draft]);
 
+/** Whether closing the page would lose some. */
+export const hasDrafts = () => [...drafts.values()].some((list) => list.length > 0);
+export const dropDrafts = () => drafts.clear();
+
 export function Drafts({ id, onSave }: { id: string; onSave?: (c: Correction) => void }) {
   const { t } = useLang();
   const list = useSyncExternalStore(

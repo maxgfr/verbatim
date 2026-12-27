@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { expect, type Page, test } from "@playwright/test";
 import { ALL_FORMATS, BufferSource, Input } from "mediabunny";
-import { fixture, seedDoc } from "./helpers.ts";
+import { asksBeforeLeaving, fixture, seedDoc } from "./helpers.ts";
 
 // What a user can lose: a correction, a transcript, the match between a file and its text, or
 // between the sound and the picture of an edit. No speech model runs here: worker.js is a stub
@@ -63,9 +63,6 @@ async function saved(page: Page, button: string | RegExp) {
   const [d] = await Promise.all([page.waitForEvent("download", { timeout: 60_000 }), page.getByRole("button", { name: button, exact: typeof button === "string" }).click()]);
   return readFile(await d.path());
 }
-
-/** Whether closing the tab now would ask first. */
-const asksBeforeLeaving = (page: Page) => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
 
 async function reload(page: Page) {
   await expect.poll(() => asksBeforeLeaving(page), "every change on the disk").toBe(false);
@@ -301,6 +298,9 @@ test("a browser that blocks site data still opens the page and transcribes", asy
   await page.goto("./");
   await pick(page).setInputFiles(wav("private.wav", 3));
   await expect(page.locator(".tracklist")).toContainText("Sound of 3 s.");
+  await page.getByRole("link", { name: "History" }).click();
+  await page.getByRole("button", { name: "Delete every transcript" }).click();
+  await expect(page.getByText("Nothing transcribed yet.")).toBeVisible();
 });
 
 test("a browser without file handling opens the page and transcribes", async ({ page }) => {

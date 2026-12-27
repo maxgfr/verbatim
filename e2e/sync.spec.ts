@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { type Browser, expect, type Page, test } from "@playwright/test";
 import { connectGithub, copySetupCode, dumpStorage, enterSetupCode, eraseBrowserData, expectConnected, type FakeGithub, fakeGithub, panel, requestsOutside, serveGithub, syncNow } from "./fake-github.ts";
-import { fixture, siteURL, watch } from "./helpers.ts";
+import { asksBeforeLeaving, fixture, siteURL, watch } from "./helpers.ts";
 
 interface Row {
   id: string;
@@ -86,6 +86,24 @@ async function correct(page: Page, segment: number, text: string) {
   await field(page, segment).press("Enter");
   await expect(row(page, segment - 1)).toContainText(text);
 }
+
+/** Transcribed again, as the page does it: another text, whose first segment starts at the same time. */
+const hearAnew = (page: Page) =>
+  page.evaluate(
+    (id) =>
+      new Promise<void>((done) => {
+        indexedDB.open("verbatim").onsuccess = (e) => {
+          const tx = (e.target as IDBOpenDBRequest).result.transaction("docs", "readwrite");
+          tx.objectStore("docs").get(id).onsuccess = (got) => {
+            const { engine, transcript, ...doc } = (got.target as IDBRequest).result;
+            const segments = transcript.segments.map((s: object, i: number) => ({ ...s, text: `Heard anew ${i}.` }));
+            tx.objectStore("docs").put({ ...doc, updatedAt: Date.now(), engine: "Canary", transcript: { ...transcript, text: "Heard anew.", segments, words: [] }, previous: { engine, transcript } });
+          };
+          tx.oncomplete = () => done();
+        };
+      }),
+    TALK.id,
+  );
 
 async function openPanel(page: Page) {
   await go(page, "#/history");
@@ -285,7 +303,7 @@ test("the same segment corrected on both: the other version can be put back, and
   await correct(page, 1, "From here.");
   await sync(page);
   expect((await talkOf(page))?.transcript.segments[0]?.text).toBe("From here.");
-  await expect(panel(page).getByText("The most recent version was kept")).toBeVisible();
+  await expect(panel(page).getByText("One version was kept")).toBeVisible();
   await panel(page).getByRole("button", { name: /^Put back talk\.mp4/ }).first().click();
   await expect.poll(async () => (await talkOf(page))?.transcript.segments[0]?.text).toBe("From the phone.");
   // The page had the other one, more recent: its next change must not bring that back.
@@ -309,7 +327,8 @@ test("a segment corrected elsewhere while it is being corrected here is not repl
   const other = await page.context().newPage();
   await other.goto("./");
   await sync(other);
-  await field(page, 1).press("Enter");
+  // Closing the tab now would lose it.
+  expect(await asksBeforeLeaving(page)).toBe(true);
   const draft = page.getByRole("alert").filter({ hasText: "changed elsewhere" });
   await expect(draft).toContainText("It now reads: “From the phone.”. You typed: “From here.”");
   await expect(row(page, 0)).toContainText("From the phone.");
@@ -317,6 +336,7 @@ test("a segment corrected elsewhere while it is being corrected here is not repl
   await draft.getByRole("button", { name: "Use mine" }).click();
   await expect(draft).toHaveCount(0);
   await expect(row(page, 0)).toContainText("From here.");
+  await expect.poll(() => asksBeforeLeaving(page)).toBe(false);
   await phone.context().close();
 });
 
@@ -336,9 +356,17 @@ test("a draft survives the import that replaces its transcript, sync off", async
   await expect(page.getByRole("alert")).toContainText("Typed for a while.");
 });
 
-test("opening the media is not an edit: its length waits for one", async ({ page }) => {
+test("opening the media stores its length, sync off", async ({ page }) => {
+  await store(page, [{ ...TALK, transcript: { ...TALK.transcript, duration: 11 } }]);
+  await openTalk(page);
+  await page.locator(".reattach input").setInputFiles(fixture("talk.mp4"));
+  await expect.poll(async () => (await talkOf(page))?.transcript).toMatchObject({ duration: 14 });
+});
+
+test("with a sync, opening the media is not an edit: its length waits for one", async ({ page }) => {
   const short = { ...TALK, transcript: { ...TALK.transcript, duration: 11 } };
   await store(page, [short]);
+  await connect(page);
   await openTalk(page);
   await page.locator(".reattach input").setInputFiles(fixture("talk.mp4"));
   await expect(page.locator(".deck-meta")).toContainText("/ 0:14");
@@ -441,7 +469,38 @@ test("a transcript deleted elsewhere while it is on screen says so, and only a c
   expect((await talkOf(phone))?.transcript.segments[0]?.text).toBe("Bonsoir.");
   await go(page, "#/history");
   await expect(page.locator(".history li")).toHaveCount(2);
+
+  // Not on screen: gone.
+  await deleteThere();
+  await sync(other);
+  await expect(page.locator(".history li")).toHaveCount(1);
+  await go(page, `#/t/${TALK.id}`);
+  await expect(page.getByRole("heading", { name: "Transcript not found" })).toBeVisible();
   await phone.context().close();
+});
+
+test("transcribed again elsewhere while it is here too, that text stays, and the corrected one behind it", async ({ page }) => {
+  await openBefore(page);
+  await connect(page);
+  const { promise: heard, resolve: hear } = Promise.withResolvers<void>();
+  await page.route("**/worker.js", async (route) => {
+    await heard;
+    const transcript = { text: "Heard here.", language: "fr", duration: 14, segments: [{ text: "Heard here.", start: 0, end: 1 }], words: [], wordTimings: "none" };
+    await route.fulfill({ contentType: "text/javascript", body: `onmessage = () => { postMessage({ type: "ready", device: "stub" }); postMessage(${JSON.stringify({ type: "done", transcript })}); }` });
+  });
+  await openTalk(page);
+  await correct(page, 1, "Bonsoir.");
+  await page.locator(".reattach input").setInputFiles(fixture("talk.mp4"));
+  await page.locator(".retranscribe summary").click();
+  await page.getByRole("button", { name: /^Transcribe with/ }).click();
+  await hearAnew(page);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(row(page, 1)).toContainText("Heard anew 1.");
+  hear();
+  await expect(page.locator(".retranscribe .error-text")).toContainText("transcribed again meanwhile");
+  await expect(row(page, 0)).toContainText("Heard anew 0.");
+  await page.getByRole("button", { name: "Go back to the text before" }).click();
+  await expect(row(page, 0)).toContainText("Bonsoir.");
 });
 
 test("transcribed again elsewhere, a correction being typed goes to the text it was made on", async ({ page, browser }) => {
@@ -449,22 +508,7 @@ test("transcribed again elsewhere, a correction being typed goes to the text it 
   const phone = await secondDevice(browser, await connect(page));
   await openTalk(page);
   await type(page, 1, "Bonsoir.");
-  // As the page does it: another text, whose first segment starts at the same time.
-  await phone.evaluate(
-    (id) =>
-      new Promise<void>((done) => {
-        indexedDB.open("verbatim").onsuccess = (e) => {
-          const tx = (e.target as IDBOpenDBRequest).result.transaction("docs", "readwrite");
-          tx.objectStore("docs").get(id).onsuccess = (got) => {
-            const { engine, transcript, ...doc } = (got.target as IDBRequest).result;
-            const segments = transcript.segments.map((s: object, i: number) => ({ ...s, text: `Heard anew ${i}.` }));
-            tx.objectStore("docs").put({ ...doc, updatedAt: Date.now(), engine: "Canary", transcript: { ...transcript, text: "Heard anew.", segments, words: [] }, previous: { engine, transcript } });
-          };
-          tx.oncomplete = () => done();
-        };
-      }),
-    TALK.id,
-  );
+  await hearAnew(phone);
   await sync(phone);
   const other = await page.context().newPage();
   await other.goto("./");
@@ -596,6 +640,22 @@ test("deleting everything here says what stays, and leaves nothing of the sync",
   await everything.click();
   await expect(page.getByText("The copy there stays, and your other devices keep theirs.")).toBeVisible();
   await expect(page.getByText("The copy there has your last changes.")).toBeVisible();
+  // What changes after that is sent too, before anything can be deleted.
+  const { promise: sent, resolve: send } = Promise.withResolvers<void>();
+  await page.context().route("https://api.github.com/**", async (route) => {
+    await sent;
+    await route.fallback();
+  });
+  const other = await page.context().newPage();
+  await other.goto("./");
+  await openTalk(other);
+  await correct(other, 4, "Simple.");
+  await expect(page.getByText("Sending your last changes there…")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete them all here" })).toBeDisabled();
+  send();
+  await expect(page.getByText("The copy there has your last changes.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete them all here" })).toBeEnabled();
+  await other.close();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.locator(".history li")).toHaveCount(2);
   await page.context().route("https://api.github.com/**", (route) => route.abort());
@@ -615,7 +675,7 @@ test("deleting everything here says what stays, and leaves nothing of the sync",
   await enterSetupCode(page, code);
   await expectConnected(page);
   await expect(page.locator(".history li")).toHaveCount(2);
-  expect((await talkOf(page))?.transcript.segments[0]?.text).toBe("Bonsoir.");
+  expect((await talkOf(page))?.transcript.segments.map((s) => s.text)).toEqual(expect.arrayContaining(["Bonsoir.", "Simple."]));
 });
 
 test("the panel follows the language and the theme of the page", async ({ page }) => {

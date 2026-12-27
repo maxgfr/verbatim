@@ -1,7 +1,8 @@
 // Every transcript kept on this device, newest first.
 
-import { useState } from "react";
-import { type Deleted, deleteDocs, restoreDocs, useDocs, useDocsReady } from "./engine/store.ts";
+import { useEffect, useState } from "react";
+import { dropDrafts } from "./drafts.tsx";
+import { type Deleted, deleteDocs, isBlocked, restoreDocs, useDocs, useDocsReady } from "./engine/store.ts";
 import { clock } from "./engine/time.ts";
 import { dateTime, languageLabel, useLang } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
@@ -17,28 +18,38 @@ export function History({ theme }: { theme: "system" | "light" | "dark" }) {
   const [asking, setAsking] = useState(false);
   /** Whether the storage has the last changes: what is deleted here is only there then. */
   const [sending, setSending] = useState<"on" | "done" | "failed">("on");
-  const ask = async () => {
-    setAsking(true);
+  // Again when they change meanwhile: nothing is deleted that was not sent.
+  useEffect(() => {
+    if (!asking) return;
+    let isLast = true;
     setSending("on");
-    const isSent = await sync.load().then(
-      async ({ keep }) => (await keep.sync()).status === "done" && !keep.state.skipped.length,
-      () => false,
-    );
-    setSending(isSent ? "done" : "failed");
-  };
+    void sync
+      .load()
+      .then(
+        async ({ keep }) => (await keep.sync()).status === "done" && !keep.state.skipped.length,
+        () => false,
+      )
+      .then((isSent) => isLast && setSending(isSent ? "done" : "failed"));
+    return () => void (isLast = false);
+  }, [asking, docs]);
   const [refused, setRefused] = useState(false);
   const [forgotten, setForgotten] = useState(0);
   /** What the sync keeps here of the transcripts, and its keys, go first, whether it is on or not. */
   const removeAll = async () => {
     setAsking(false);
     setRefused(false);
+    const isSetUp = sync.isSetUp();
     try {
       await sync.forget();
     } catch {
-      setRefused(true);
-      return;
+      // Where nothing can be stored, there is nothing to forget.
+      if (isSetUp || !(await isBlocked())) {
+        setRefused(true);
+        return;
+      }
     }
     setForgotten((n) => n + 1);
+    dropDrafts();
     await remove(docs.map((d) => d.id));
   };
   return (
@@ -105,7 +116,7 @@ export function History({ theme }: { theme: "system" | "light" | "dark" }) {
                     : t("Your last changes could not all be sent: the copy there may not have them.", "Vos dernières modifications n'ont pas toutes pu être envoyées : la copie qui s'y trouve ne les a peut-être pas.")}
               </p>
               <div className="row">
-                <button type="button" className="secondary" onClick={() => void removeAll()}>
+                <button type="button" className="secondary" disabled={sending === "on"} onClick={() => void removeAll()}>
                   {t("Delete them all here", "Tout supprimer ici")}
                 </button>
                 <button type="button" className="link" onClick={() => setAsking(false)}>
@@ -114,7 +125,7 @@ export function History({ theme }: { theme: "system" | "light" | "dark" }) {
               </div>
             </div>
           ) : (
-            <button type="button" className="link danger" onClick={() => void (sync.isSetUp() ? ask() : removeAll())}>
+            <button type="button" className="link danger" onClick={() => (sync.isSetUp() ? setAsking(true) : void removeAll())}>
               {t("Delete every transcript", "Supprimer toutes les transcriptions")}
             </button>
           )}

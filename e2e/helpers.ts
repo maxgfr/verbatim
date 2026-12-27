@@ -6,6 +6,9 @@ const siteOrigin = new URL(siteURL).origin;
 
 export const fixture = (name: string) => new URL(`./fixtures/${name}`, import.meta.url).pathname;
 
+/** Whether closing the tab now would ask first. */
+export const asksBeforeLeaving = (page: Page) => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+
 /** Records every request leaving the page's origin, every CSP violation and every page error. */
 export async function watch(page: Page) {
   const external: string[] = [];

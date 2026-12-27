@@ -86,10 +86,20 @@ const pending = new Map<string, Change[]>();
 /** When each document was last changed, as this tab last saw it on the disk. None: it never got there. */
 const onDisk = new Map<string, number>();
 /**
- * With a sync: what was deleted on another device, or in another tab, while this tab had it. The
- * page that shows it says so and keeps it on screen; a change made there stores it again.
+ * With a sync: what was deleted on another device, or in another tab, while it was on screen here.
+ * The page says so and keeps it until it is left; a change made there stores it again.
  */
 const gone = new Map<string, Doc>();
+let onScreen: string | undefined;
+/** The page shows this document. Returns what to call when it is left. */
+export function showing(id: string): () => void {
+  onScreen = id;
+  return () => {
+    onScreen = undefined;
+    // Once the field being typed in, which goes with the page, has saved its text.
+    queueMicrotask(() => gone.delete(id));
+  };
+}
 export const deletedElsewhere = (id: string): Doc | undefined => gone.get(id);
 
 const apply = (d: Doc, change: Change): Doc => ({ ...change(d), updatedAt: Math.max(Date.now(), d.updatedAt + 1) });
@@ -124,6 +134,9 @@ export function loadDocs(): Promise<Doc[]> {
     }));
 }
 
+/** The browser lets nothing be stored: what is here is in memory only. */
+export const isBlocked = (): Promise<boolean> => loadDocs().then(() => !loading);
+
 // Another tab may have the same transcript open: it takes each change made here, so that its next
 // change does not put the old text back.
 const channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("verbatim-docs");
@@ -140,7 +153,7 @@ async function refresh(id?: string): Promise<void> {
     for (const d of missing) onDisk.delete(d.id);
     // With a sync, a change on its way brings it back, and it is not lost from under the eyes.
     const isKept = (d: Doc) => !missing.has(d) || failed.has(d.id) || (sync.isSetUp() && pending.has(d.id));
-    if (sync.isSetUp()) for (const d of docs) if (!isKept(d)) gone.set(d.id, d);
+    if (sync.isSetUp()) for (const d of docs) if (d.id === onScreen && !isKept(d)) gone.set(d.id, d);
     docs = withStored(stored, docs.filter(isKept));
     emit();
   } catch {}

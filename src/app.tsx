@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState, useSyncExternalStore } from "react";
+import { hasDrafts } from "./drafts.tsx";
 import { Editor } from "./editor.tsx";
 import { isBusy, useJobs } from "./engine/queue.ts";
 import { isWriting, useUnsaved } from "./engine/store.ts";
@@ -58,7 +59,7 @@ export function App() {
     const ask = (e: BeforeUnloadEvent) => {
       // A correction still being typed is kept by leaving its field.
       (document.activeElement as HTMLElement | null)?.blur();
-      if (busy || unsaved || isWriting()) e.preventDefault();
+      if (busy || unsaved || isWriting() || hasDrafts()) e.preventDefault();
     };
     addEventListener("beforeunload", ask);
     return () => removeEventListener("beforeunload", ask);

@@ -11,13 +11,14 @@ import { isUnsure } from "./engine/confidence.ts";
 import { type Correction, correct, revertCuts, without } from "./engine/corrections.ts";
 import { Drafts, keepDraft } from "./drafts.tsx";
 import { ExportPanel } from "./export-panel.tsx";
-import { type Change, deletedElsewhere, getDoc, media, updateDoc, useDocs, useDocsReady } from "./engine/store.ts";
+import { type Change, deletedElsewhere, getDoc, media, showing, updateDoc, useDocs, useDocsReady } from "./engine/store.ts";
 import { clock } from "./engine/time.ts";
 import type { Doc, TranscriptPiece } from "./engine/types.ts";
 import { languageLabel, useLang } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 import { Montage } from "./montage.tsx";
 import { Retranscribe } from "./retranscribe.tsx";
+import { sync } from "./sync/switch.ts";
 import { Timeline } from "./timeline.tsx";
 
 const AiPanel = lazy(() => import("./ai-panel.tsx").then((m) => ({ default: memo(m.AiPanel) })));
@@ -129,8 +130,9 @@ export function Editor({ id }: { id: string }) {
   const ready = useDocsReady();
   const held = docs.find((d) => d.id === id);
   const deleted = held ? undefined : deletedElsewhere(id);
-  /** The length of the media, longer than what is stored: stored with the next change, as opening a file is none. */
+  /** The length of the media, longer than what is stored: with a sync, stored with the next change, as opening a file is none. */
   const [measured, setMeasured] = useState(0);
+  useEffect(() => showing(id), [id]);
   const doc = useMemo(() => {
     const d = held ?? deleted;
     return d && lasting(d, measured);
@@ -204,12 +206,14 @@ export function Editor({ id }: { id: string }) {
     const p = player.current;
     if (!p || mismatch) return;
     const onMeta = () => {
-      if (Number.isFinite(p.duration) && p.duration > duration + 0.05) setMeasured(p.duration);
+      if (!Number.isFinite(p.duration) || p.duration <= duration + 0.05) return;
+      if (sync.isSetUp()) setMeasured(p.duration);
+      else update((d) => ({ ...d, transcript: { ...d.transcript, duration: p.duration } }));
     };
     p.addEventListener("loadedmetadata", onMeta);
     if (p.readyState >= 1) onMeta();
     return () => p.removeEventListener("loadedmetadata", onMeta);
-  }, [url, mismatch, duration]);
+  }, [url, mismatch, duration, update]);
 
   // Follow playback: smooth while playing, skipping the cuts in preview.
   useEffect(() => {
