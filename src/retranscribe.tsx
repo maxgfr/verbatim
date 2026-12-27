@@ -4,6 +4,7 @@
 // both can be taken back.
 
 import { useRef, useState } from "react";
+import { textOf } from "./engine/corrections.ts";
 import { engineLabel, LANGUAGES, resolveEngine } from "./engine/engines.ts";
 import { type Stage, transcribeFile } from "./engine/run.ts";
 import { clock } from "./engine/time.ts";
@@ -11,8 +12,6 @@ import type { Doc } from "./engine/types.ts";
 import { languageLabel, useLang } from "./i18n.ts";
 
 const EMPTY = { summary: undefined, chapters: undefined, translations: undefined, cleanup: undefined };
-/** The text and what was made from it. */
-const textOf = ({ engine, transcript, summary, chapters, translations, cleanup }: Doc): NonNullable<Doc["previous"]> => ({ engine, transcript, summary, chapters, translations, cleanup });
 
 export function Retranscribe({ doc, file, update }: { doc: Doc; file: File | null; update: (fn: (d: Doc) => Doc) => void }) {
   const { t, lang } = useLang();

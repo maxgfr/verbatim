@@ -12,7 +12,7 @@ const CACHE = `verbatim-${version}`;
 const scope = new URL(sw.registration.scope);
 const abs = (p: string) => new URL(p, scope).href;
 const lazySet = new Set(lazy.map(abs));
-const NETWORK = /^(?:about(?:\/.*)?|move\.html|robots\.txt|sitemap\.xml|og\.png)$/;
+const NETWORK = /^(?:about(?:\/.*)?|move\.html|localkeep(?:\.html|-courier\.js)|robots\.txt|sitemap\.xml|og\.png)$/;
 
 sw.addEventListener("install", (event: ExtendableEvent) => {
   event.waitUntil(
@@ -51,8 +51,9 @@ sw.addEventListener("fetch", (event: FetchEvent) => {
   const req = event.request;
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
-  // The page that copies the data from the site's old address, the about pages, and what search
-  // engines and link previews read: the network's, never the app shell.
+  // The page that copies the data from the site's old address, the one that reaches the user's
+  // storage, the about pages, and what search engines and link previews read: the network's, never
+  // the app shell.
   if (NETWORK.test(url.href.split(/[?#]/)[0]!.slice(scope.href.length))) return;
   // Navigations always get the app shell: routing lives in the hash.
   const key = req.mode === "navigate" ? abs("./") : url.origin + url.pathname;

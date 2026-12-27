@@ -27,7 +27,7 @@ Exports: TXT (with or without times), SRT, VTT, Markdown, JSON, CSV, or all of t
 | **Speech models** | Parakeet TDT 0.6B v3 (25 European languages, found by the model, exact word timings), Canary 180M Flash (EN, FR, DE, ES, smaller), Whisper base / small / large v3 turbo (WebGPU). Through [llm-connect](https://github.com/maxgfr/llm-models/tree/main/packages/llm-connect), on WebGPU or WebAssembly |
 | **Editing** | Cuts by selection, by segment, hesitations, pauses, phrases said, or said in any language to your AI model; undo; preview without the cuts; frame-exact render in the page |
 | **Optional AI, your key** | Summary, timestamped chapters, translation of every segment, cleanup, and edits described by content (“cut the part about pricing”), with OpenAI, Anthropic, Google, Mistral, Groq, OpenRouter, xAI or a model on your machine (Ollama, LM Studio, Jan). Cloud transcription too, when you pick it |
-| **History** | Transcripts, corrections and cuts stay in this browser; the media is never stored |
+| **History** | Transcripts, corrections and cuts stay in this browser, unless you set up [a storage of your own](#your-own-storage-optional); the media is never stored |
 
 ## On the command line
 
@@ -71,6 +71,19 @@ Your agent (Claude Code, Codex, Cursor…) understands what you ask, in any lang
 ## Privacy
 
 The media is decoded and transcribed in the page, or on your machine with the CLI, and not uploaded. The only requests the site can make: the speech model from Hugging Face (once), and, only if you set one up and ask for something, your AI provider, which receives the transcript's text. The one exception is the “Your AI provider” engine: it sends the media itself to that provider, and the page asks before each upload, even when the engine was chosen another day. The page's Content Security Policy allows nothing else, and CI fails the build if the bundle names any other host (`bun run check:network`). API keys are encrypted in the browser under a non-extractable key.
+
+If you set up a storage of your own, your transcripts go there too, encrypted first. The page's policy stays the same: a page of its own (`localkeep.html`, in a hidden frame that is not loaded before that) makes these requests, and is only given what is already encrypted and the storage's credentials.
+
+## Your own storage (optional)
+
+"Keep a copy", at the foot of the History page, keeps your transcripts on a storage of your own (GitHub, GitLab, Codeberg, S3, WebDAV, or a folder of yours, synced by Google Drive or iCloud for example), with [localkeep](https://github.com/maxgfr/localkeep), and shares them between your devices. It is off until you set it up: nothing of it is loaded before that.
+
+- **Kept there:** each transcript with its corrections, cuts, summary, chapters, translations, and the text a new transcription replaced. **Not kept:** the media, your AI provider and its key, the speech models, and the choices of engine, language and theme.
+- A transcript changed on two devices keeps both changes. When both changed the same thing, the most recent shows and the other can be put back from the panel. A file transcribed again on one device while another corrects it keeps the new text; the corrections are in the one you can go back to.
+- A transcript deleted on one device goes from the others. One that is open then stays on screen and says so: change it, or press "Keep it", to store it again.
+- "Delete every transcript" also forgets the storage and its key on this device. The copy there stays; only the setup code opens it again.
+- The setup code connects another device, and is all it takes to read the copy: keep it like a password. For a folder, it holds the key alone: choose the folder there too.
+- The panel also saves a backup file, with a passphrase if you want one. Importing it adds what is missing here, or replaces what is here; what other devices added meanwhile stays.
 
 ## Develop
 

@@ -3,6 +3,7 @@
 // transcript opened later asks for its file again to play it.
 
 import { useSyncExternalStore } from "react";
+import { sync } from "../sync/switch.ts";
 import type { Doc } from "./types.ts";
 
 const DB = "verbatim";
@@ -74,7 +75,7 @@ export function mergeDocs(stored: Doc[], mine: Doc[]): Doc[] {
 /** A change to a document. It is made here at once, and made again on the stored copy when another tab wrote that first. */
 export type Change = (d: Doc) => Doc;
 /** Both hold the same transcription, corrected or not: a correction changes the segments, never the text as first heard nor where they start. */
-export const sameText = (a: Doc, b: Doc): boolean => {
+export const sameText = (a: Pick<Doc, "transcript">, b: Pick<Doc, "transcript">): boolean => {
   const [x, y] = [a.transcript, b.transcript];
   return x.text === y.text && x.language === y.language && x.segments.length === y.segments.length && x.segments.every((s, i) => s.start === y.segments[i]!.start);
 };
@@ -84,6 +85,12 @@ export const ofSameText = (asked: Doc, change: Change): Change => (d) => (sameTe
 const pending = new Map<string, Change[]>();
 /** When each document was last changed, as this tab last saw it on the disk. None: it never got there. */
 const onDisk = new Map<string, number>();
+/**
+ * With a sync: what was deleted on another device, or in another tab, while this tab had it. The
+ * page that shows it says so and keeps it on screen; a change made there stores it again.
+ */
+const gone = new Map<string, Doc>();
+export const deletedElsewhere = (id: string): Doc | undefined => gone.get(id);
 
 const apply = (d: Doc, change: Change): Doc => ({ ...change(d), updatedAt: Math.max(Date.now(), d.updatedAt + 1) });
 const replay = (d: Doc): Doc => (pending.get(d.id) ?? []).reduce((now, change) => apply(now, change), d);
@@ -91,7 +98,10 @@ const replay = (d: Doc): Doc => (pending.get(d.id) ?? []).reduce((now, change) =
 /** The documents of this tab with what the disk holds: another tab's changes, under those made here and not stored yet. */
 function withStored(stored: Doc[], mine: Doc[]): Doc[] {
   const theirs = new Set(stored.filter((d) => pending.has(d.id) && onDisk.get(d.id) !== d.updatedAt).map((d) => d.id));
-  for (const d of stored) onDisk.set(d.id, d.updatedAt);
+  for (const d of stored) {
+    onDisk.set(d.id, d.updatedAt);
+    gone.delete(d.id);
+  }
   return mergeDocs(
     stored.map((d) => (theirs.has(d.id) ? replay(d) : d)),
     mine.filter((d) => !theirs.has(d.id)),
@@ -128,7 +138,10 @@ async function refresh(id?: string): Promise<void> {
     // Not there any more: deleted in the other tab, unless it was never stored or changed here meanwhile.
     const missing = new Set(asked.filter((d) => (id === undefined || d.id === id) && !there.has(d.id)));
     for (const d of missing) onDisk.delete(d.id);
-    docs = withStored(stored, docs.filter((d) => !missing.has(d) || failed.has(d.id)));
+    // With a sync, a change on its way brings it back, and it is not lost from under the eyes.
+    const isKept = (d: Doc) => !missing.has(d) || failed.has(d.id) || (sync.isSetUp() && pending.has(d.id));
+    if (sync.isSetUp()) for (const d of docs) if (!isKept(d)) gone.set(d.id, d);
+    docs = withStored(stored, docs.filter(isKept));
     emit();
   } catch {}
 }
@@ -150,6 +163,7 @@ const track = (id: string, ok: boolean) => {
 };
 
 function show(next: Doc) {
+  gone.delete(next.id);
   docs = newestFirst([next, ...docs.filter((d) => d.id !== next.id)]);
   emit();
 }
@@ -167,7 +181,7 @@ async function write(id: string): Promise<void> {
         const stored = got.result;
         out.made = pending.get(id)?.length ?? 0;
         out.theirs = !!stored && stored.updatedAt !== onDisk.get(id);
-        out.doc = stored && out.theirs ? replay(stored) : getDoc(id);
+        out.doc = stored && out.theirs ? replay(stored) : held(id);
         try {
           if (out.doc) s.put(out.doc);
         } catch {
@@ -186,9 +200,10 @@ async function write(id: string): Promise<void> {
   // Deleted here meanwhile.
   if (!out.doc) return;
   onDisk.set(id, out.doc.updatedAt);
-  if (out.theirs && getDoc(id)) show(replay(out.doc));
+  if (out.theirs && held(id)) show(replay(out.doc));
   track(id, true);
   tell(id);
+  sync.changed();
 }
 
 /** Keep a new document. It is in memory first, so that a change made before the write lands builds on it. */
@@ -220,38 +235,39 @@ export interface Deleted {
 }
 
 export async function deleteDocs(ids: string[]): Promise<Deleted> {
-  const gone: Deleted = { docs: [], media: [], incomplete: false };
+  const deleted: Deleted = { docs: [], media: [], incomplete: false };
   for (const id of ids) {
     try {
       await tx("readwrite", (s) => s.delete(id));
     } catch {
       // Never stored: there is nothing to delete. A refused change is another matter: what it changed is still there.
       if (onDisk.has(id)) {
-        gone.incomplete = true;
+        deleted.incomplete = true;
         continue;
       }
     }
-    const doc = getDoc(id);
+    const doc = held(id);
     const file = media.get(id);
-    if (doc) gone.docs.push(doc);
-    if (file) gone.media.push([id, file]);
+    if (doc) deleted.docs.push(doc);
+    if (file) deleted.media.push([id, file]);
     docs = docs.filter((d) => d.id !== id);
     media.delete(id);
     onDisk.delete(id);
     pending.delete(id);
     track(id, true);
     tell(id);
+    sync.changed();
   }
   emit();
-  return gone;
+  return deleted;
 }
 
 /** Undo a deletion, dates included. One that another tab brought back, or went on with, stays as it is there. */
-export async function restoreDocs(gone: Deleted): Promise<void> {
-  for (const [id, file] of gone.media) if (!media.has(id)) media.set(id, file);
-  for (const d of gone.docs) {
+export async function restoreDocs(deleted: Deleted): Promise<void> {
+  for (const [id, file] of deleted.media) if (!media.has(id)) media.set(id, file);
+  for (const d of deleted.docs) {
     const [stored] = await tx<Doc[]>("readonly", (s) => s.getAll(d.id)).catch((): Doc[] => []);
-    if (stored || getDoc(d.id)) await refresh(d.id);
+    if (stored || held(d.id)) await refresh(d.id);
     else await saveDoc(d).catch(() => {});
   }
 }
@@ -270,7 +286,58 @@ export function useDocs(): Doc[] {
 /** False until the history has been read. */
 export const useDocsReady = (): boolean => useSyncExternalStore(subscribe, () => ready);
 
-export const getDoc = (id: string) => docs.find((d) => d.id === id);
+const held = (id: string) => docs.find((d) => d.id === id);
+/** A document as the page shows it: also one deleted elsewhere since. */
+export const getDoc = (id: string) => held(id) ?? gone.get(id);
+
+/**
+ * Everything on the disk, the changes made here included. Rejects when the storage refused some:
+ * what is there is then not what this tab shows.
+ */
+export async function readStored(): Promise<Doc[]> {
+  const stored = await tx<Doc[]>("readonly", (s) => s.getAll());
+  if (failed.size) throw new DOMException("Some changes could not be stored.", "QuotaExceededError");
+  return stored;
+}
+
+/**
+ * Writes what a sync brings, in one go, as one more tab would: this one and the others then take it,
+ * under the changes made here and not stored yet. `change` is given what is stored under `ids` and
+ * returns what to write (undefined: to delete), or nothing to leave it all. False when it did.
+ */
+export async function writeSynced(ids: string[], change: (stored: Map<string, unknown>) => Map<string, Doc | undefined> | undefined): Promise<boolean> {
+  let isWritten = false;
+  let failure: unknown;
+  try {
+    await tx("readwrite", (s) => {
+      const got = ids.map((id): IDBRequest<unknown> => s.get(id));
+      const last = got.at(-1)!;
+      // They are answered in order.
+      last.onsuccess = () => {
+        try {
+          const next = change(new Map(ids.map((id, i) => [id, got[i]!.result])));
+          for (const [id, doc] of next ?? []) {
+            if (doc) s.put(doc);
+            else s.delete(id);
+          }
+          isWritten = !!next;
+        } catch (e) {
+          failure = e;
+          s.transaction.abort();
+        }
+      };
+      return last;
+    });
+  } catch (e) {
+    throw failure ?? e;
+  }
+  if (!isWritten) return false;
+  // Being read for the first time, maybe as they were before.
+  await loading;
+  await Promise.all(ids.map((id) => refresh(id)));
+  for (const id of ids) tell(id);
+  return true;
+}
 
 /** This session's media, by document id. */
 export const media = new Map<string, File>();

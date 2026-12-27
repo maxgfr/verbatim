@@ -34,8 +34,9 @@ The file never leaves the device: transcription runs in the page (Whisper, NVIDI
 - Engines: Whisper (fast / balanced / accurate), Parakeet (25 European languages, language detected, exact word timings), Canary (EN/FR/DE/ES, smaller). Whisper does not detect the language: a language must be chosen or the browser's is used.
 - Exports: TXT (with or without timestamps), SRT, VTT, JSON, Markdown, CSV, and all of them as a zip.
 - History of transcripts in IndexedDB (text and metadata, never the media).
+- Optional copy of the history on the user's own storage (localkeep: GitHub, GitLab, Codeberg, S3, WebDAV, a folder), encrypted on the device, shared between devices. Off until set up, and loaded only then; its requests go through `localkeep.html`, so the page's CSP does not change.
 - Optional, with the user's own key via llm-connect (or Ollama / LM Studio): summary, timestamped chapters, translation of segments, cleanup; and cloud transcription (OpenAI, Groq, Mistral, Gemini), which sends the file away and must say so.
-- Strict CSP; the only external origins are Hugging Face (model download) and the AI providers the user configures.
+- Strict CSP; the only external origins are Hugging Face (model download), the AI providers the user configures and, from `localkeep.html` alone, the storage they set up.
 - Interface in English and French; light and dark.
 
 ## Brand Commitments

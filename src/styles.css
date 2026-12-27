@@ -1233,6 +1233,43 @@ textarea:focus-visible {
   border-block-end: 1px solid var(--rule);
 }
 
+/* A copy on a storage of the user's own: localkeep's panel, in the sleeve's colours. Not on the panel
+   itself: it has an --accent of its own. */
+.sync {
+  --lk-accent: var(--accent);
+  --lk-on-accent: var(--accent-ink);
+  --lk-bg: var(--paper);
+  --lk-fg: var(--ink);
+  --lk-muted: var(--ink-2);
+  --lk-line: var(--ink-3);
+  --lk-danger: var(--cut);
+  --lk-radius: 0px;
+  --lk-font: var(--font);
+  display: grid;
+  gap: 1rem;
+  justify-items: start;
+  margin-block-start: 3rem;
+  padding-block-start: 1.5rem;
+  border-block-start: 1px solid var(--rule);
+}
+
+.sync > p {
+  max-inline-size: 68ch;
+}
+
+.sync > div {
+  inline-size: 100%;
+  max-inline-size: 44rem;
+}
+
+.sync > div:empty {
+  display: none;
+}
+
+.sync localkeep-panel {
+  border: 1px solid var(--rule);
+}
+
 .history-name {
   font-weight: 650;
   overflow-wrap: anywhere;

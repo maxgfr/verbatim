@@ -68,6 +68,9 @@ for (const name of ["ort-wasm-simd-threaded", "ort-wasm-simd-threaded.jsep", "or
 }
 
 await cp(`${root}public`, dist, { recursive: true });
+// The page that reaches the user's own storage, under a policy of its own: the app loads it in a
+// hidden frame once a sync is set up.
+for (const name of ["localkeep.html", "localkeep-courier.js"]) await cp(`${root}node_modules/localkeep/dist/${name}`, `${dist}/${name}`);
 // The font, as files beside its stylesheet (Bun's CSS bundler would inline them as data: URIs).
 await mkdir(`${dist}/fonts`, { recursive: true });
 const fontCss = await Bun.file(`${root}src/fonts.css`).text();
@@ -135,8 +138,10 @@ for (const f of files) {
   if (f.startsWith("ort/") || (f.startsWith("assets/") && f.endsWith(".js") && (await optional(f)))) lazy.push(f);
 }
 // Speech models are not the site's: llm-connect and transformers.js keep them in their own caches.
-// move.html is opened once, online, to copy the data left at the site's old address: never cached.
-const precache = ["./", ...files.filter((f) => f !== "index.html" && f !== "move.html" && !lazy.includes(f))];
+// move.html is opened once, online, to copy the data left at the site's old address, and localkeep.html
+// only serves to reach a storage: never cached.
+const ONLINE = /^(?:move\.html|localkeep\.html|localkeep-courier\.js)$/;
+const precache = ["./", ...files.filter((f) => f !== "index.html" && !ONLINE.test(f) && !lazy.includes(f))];
 const manifest = { version: hash.digest("hex").slice(0, 16), precache, lazy };
 
 check(

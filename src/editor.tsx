@@ -8,11 +8,11 @@ import { joinWords } from "llm-connect";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cutList, type Range, syncWords } from "./edl/index.ts";
 import { isUnsure } from "./engine/confidence.ts";
-import { corrected, revertCuts, without } from "./engine/corrections.ts";
+import { revertCuts, withCorrection, without } from "./engine/corrections.ts";
 import { ExportPanel } from "./export-panel.tsx";
-import { type Change, getDoc, media, updateDoc, useDocs, useDocsReady } from "./engine/store.ts";
+import { type Change, deletedElsewhere, getDoc, media, sameText, updateDoc, useDocs, useDocsReady } from "./engine/store.ts";
 import { clock } from "./engine/time.ts";
-import type { Doc, TranscriptPiece } from "./engine/types.ts";
+import type { Doc, Transcript, TranscriptPiece } from "./engine/types.ts";
 import { languageLabel, useLang } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 import { Montage } from "./montage.tsx";
@@ -123,7 +123,9 @@ export function Editor({ id }: { id: string }) {
   const { t, lang } = useLang();
   const docs = useDocs();
   const ready = useDocsReady();
-  const doc = docs.find((d) => d.id === id);
+  const held = docs.find((d) => d.id === id);
+  const deleted = held ? undefined : deletedElsewhere(id);
+  const doc = held ?? deleted;
   const [file, setFile] = useState<File | null>(() => media.get(id) ?? null);
   const [time, setTime] = useState(0);
   const [tab, setTab] = useState<Tab>("montage");
@@ -190,16 +192,18 @@ export function Editor({ id }: { id: string }) {
 
   // The media's own length wins over the audio's: a video may run past its sound,
   // and "the last 3 seconds" counts from the real end.
+  const isDeleted = !!deleted;
   useEffect(() => {
     const p = player.current;
-    if (!p || mismatch) return;
+    // Deleted elsewhere: only a change made by hand brings it back.
+    if (!p || mismatch || isDeleted) return;
     const onMeta = () => {
       if (Number.isFinite(p.duration) && p.duration > duration + 0.05) update((d) => ({ ...d, transcript: { ...d.transcript, duration: p.duration } }));
     };
     p.addEventListener("loadedmetadata", onMeta);
     if (p.readyState >= 1) onMeta();
     return () => p.removeEventListener("loadedmetadata", onMeta);
-  }, [url, mismatch, duration, update]);
+  }, [url, mismatch, isDeleted, duration, update]);
 
   // Follow playback: smooth while playing, skipping the cuts in preview.
   useEffect(() => {
@@ -271,15 +275,14 @@ export function Editor({ id }: { id: string }) {
   }, [duration, update]);
   const undo = history.current.length ? undoCut : null;
 
-  /** The text of the segment starting at `start` as corrected: its translation into `into`, or the original. */
+  /** Segment `i` of the text `asked`, as corrected: its translation into `into`, or the original. */
   const correct = useCallback(
-    (i: number, start: number, into: string, value: string) =>
+    (i: number, asked: Transcript, into: string, value: string) =>
       update((d) => {
-        const shown = d.translations?.[into];
-        // Transcribed again meanwhile, here or in another tab: this is not a correction of that text.
-        if (d.transcript.segments[i]?.start !== start || (into && !shown)) return d;
-        if (shown) return { ...d, translations: { ...d.translations, [into]: d.transcript.segments.map((s, j) => (j === i ? value : (shown[j] ?? s.text))) } };
-        return { ...d, transcript: { ...d.transcript, segments: d.transcript.segments.map((x, j) => (j === i ? corrected(x, value) : x)) } };
+        if (sameText(d, { transcript: asked })) return withCorrection(d, i, into, value);
+        // Transcribed again meanwhile, here or elsewhere: it goes with the text it was made on, if that is still kept.
+        const { previous } = d;
+        return previous && sameText(previous, { transcript: asked }) ? { ...d, previous: withCorrection(previous, i, into, value) } : d;
       }),
     [update],
   );
@@ -368,7 +371,7 @@ export function Editor({ id }: { id: string }) {
               <TextField
                 text={text}
                 label={t(`Text of segment ${i + 1}`, `Texte du segment ${i + 1}`)}
-                onSave={(value) => correct(i, s.start, translation ? view : "", value)}
+                onSave={(value) => correct(i, transcript!, translation ? view : "", value)}
                 onClose={() => setEditing(null)}
               />
             ) : (
@@ -405,7 +408,7 @@ export function Editor({ id }: { id: string }) {
         </li>
       );
     });
-  }, [segments, rows, translation, q, cuts, chapters, editing, playingSeg, view, language, t, seek, setCuts, addCuts, correct]);
+  }, [transcript, segments, rows, translation, q, cuts, chapters, editing, playingSeg, view, language, t, seek, setCuts, addCuts, correct]);
   const api: EditorApi | null = useMemo(
     () => (doc ? { doc, words, file, duration, seek, update, addCuts, setCuts, undo, preview, setPreview } : null),
     [doc, words, file, duration, seek, update, addCuts, setCuts, undo, preview],
@@ -510,6 +513,16 @@ export function Editor({ id }: { id: string }) {
             {clock(duration)}
             {doc.transcript.language ? ` · ${languageLabel(doc.transcript.language, lang)}` : ""} · {doc.engine} · {segments.length} {t("segments", "segments")}
           </p>
+          <div role="status">
+            {deleted ? (
+              <p className="note">
+                <span className="warn">{t("This transcript was deleted on another device, or in another tab. It is only on this page now.", "Cette transcription a été supprimée sur un autre appareil, ou dans un autre onglet. Elle n'est plus que sur cette page.")}</span>{" "}
+                <button type="button" className="link" onClick={() => update((d) => d)}>
+                  {t("Keep it", "La garder")}
+                </button>
+              </p>
+            ) : null}
+          </div>
           {unsure.length ? (
             <p className="unsure-note note">
               <span className="warn">

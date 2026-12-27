@@ -5,18 +5,36 @@ import { type Deleted, deleteDocs, restoreDocs, useDocs, useDocsReady } from "./
 import { clock } from "./engine/time.ts";
 import { dateTime, languageLabel, useLang } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
+import { sync } from "./sync/switch.ts";
+import { SyncPanel } from "./sync-panel.tsx";
 
-export function History() {
+export function History({ theme }: { theme: "system" | "light" | "dark" }) {
   const { t, lang } = useLang();
   const docs = useDocs();
   const ready = useDocsReady();
   const [gone, setGone] = useState<Deleted | null>(null);
   const remove = async (ids: string[]) => setGone(await deleteDocs(ids));
+  const [asking, setAsking] = useState(false);
+  const [refused, setRefused] = useState(false);
+  const [forgotten, setForgotten] = useState(0);
+  /** What the sync keeps here of the transcripts, and its keys, go first, whether it is on or not. */
+  const removeAll = async () => {
+    setAsking(false);
+    setRefused(false);
+    try {
+      await sync.forget();
+    } catch {
+      setRefused(true);
+      return;
+    }
+    setForgotten((n) => n + 1);
+    await remove(docs.map((d) => d.id));
+  };
   return (
     <div className="page">
       <div className="page-head">
         <h1>{t("History", "Historique")}</h1>
-        <p className="note">{t("Transcripts stay in this browser. The media files are never stored.", "Les transcriptions restent dans ce navigateur. Les fichiers média ne sont jamais enregistrés.")}</p>
+        <p className="note">{t("Transcripts stay in this browser, unless you set up a storage of your own below. The media files are never stored.", "Les transcriptions restent dans ce navigateur, sauf si vous configurez votre propre stockage ci-dessous. Les fichiers média ne sont jamais enregistrés.")}</p>
       </div>
       <div role="status">
         {gone?.docs.length ? (
@@ -35,6 +53,7 @@ export function History() {
           </p>
         ) : null}
         {gone?.incomplete ? <p className="error-text">{t("The browser refused to delete the transcripts still listed below.", "Le navigateur a refusé de supprimer les transcriptions encore listées ci-dessous.")}</p> : null}
+        {refused ? <p className="error-text">{t("Nothing was deleted: the browser refused to erase what is kept here for your storage. Reload the page, then try again.", "Rien n'a été supprimé : le navigateur a refusé d'effacer ce qui est gardé ici pour votre stockage. Rechargez la page, puis réessayez.")}</p> : null}
       </div>
       {!ready ? null : docs.length ? (
         <>
@@ -59,9 +78,28 @@ export function History() {
               </li>
             ))}
           </ol>
-          <button type="button" className="link danger" onClick={() => void remove(docs.map((d) => d.id))}>
-            {t("Delete every transcript", "Supprimer toutes les transcriptions")}
-          </button>
+          {asking ? (
+            <div className="proposal" role="group" aria-labelledby="erase-all">
+              <p id="erase-all">
+                {t(
+                  "Every transcript goes from this browser, and so does its link to your storage. The copy there stays, and your other devices keep theirs. Only the setup code opens that copy again: copy it below first, if you have not.",
+                  "Toutes les transcriptions partent de ce navigateur, ainsi que son lien avec votre stockage. La copie qui s'y trouve reste, et vos autres appareils gardent les leurs. Seul le code de configuration rouvre cette copie : copiez-le d'abord ci-dessous, si ce n'est pas fait.",
+                )}
+              </p>
+              <div className="row">
+                <button type="button" className="secondary" onClick={() => void removeAll()}>
+                  {t("Delete them all here", "Tout supprimer ici")}
+                </button>
+                <button type="button" className="link" onClick={() => setAsking(false)}>
+                  {t("Cancel", "Annuler")}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" className="link danger" onClick={() => (sync.isSetUp() ? setAsking(true) : void removeAll())}>
+              {t("Delete every transcript", "Supprimer toutes les transcriptions")}
+            </button>
+          )}
         </>
       ) : (
         <div className="empty">
@@ -71,6 +109,7 @@ export function History() {
           </a>
         </div>
       )}
+      <SyncPanel key={forgotten} theme={theme} />
     </div>
   );
 }

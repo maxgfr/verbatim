@@ -11,6 +11,9 @@ const dist = process.argv[2] ?? "dist";
 // The worker's lazy transformers.js chunk (Whisper).
 const TRANSFORMERS = /^assets\/w-transformers[\w.-]*\.js$/;
 
+// The user's own storage (localkeep): the page that reaches it, and the code loaded with its panel.
+const STORAGE = /^(?:localkeep-courier\.js|assets\/(?:sync|remote)-[\w-]+\.js)$/;
+
 const ABOUT = /^about\/(?:fr\/)?index\.html$/;
 // The pages that carry a description for search engines.
 const DESCRIBED = /^(?:about\/(?:fr\/)?)?index\.html$/;
@@ -42,6 +45,13 @@ const ALLOWED_HOSTS: [string, string, RegExp?][] = [
   ["ai.google.dev", "documentation links in the Google provider's error messages, never requested"],
   ["docs.cloud.google.com", "documentation links in the Google provider's error messages, never requested"],
   ["google.aip.dev", "documentation links in the Google provider's error messages, never requested"],
+  // The user's own storage: reached by localkeep.html alone, once they set it up, with what is encrypted
+  // already; index.html's connect-src does not list it.
+  ["api.github.com", "GitHub API, only with the storage the user set up", STORAGE],
+  ["gitlab.com", "the default address in the form of a GitLab storage", STORAGE],
+  ["codeberg.org", "the default address in the form of a Codeberg storage", STORAGE],
+  ["s3.eu-west-3.amazonaws.com", "the example shown in the form of an S3 storage, never requested", STORAGE],
+  ["cloud.example.com", "the example shown in the form of a WebDAV storage, never requested", STORAGE],
   // On-device AI.
   [
     "huggingface.co",

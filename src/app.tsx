@@ -122,7 +122,7 @@ export function App() {
         ) : null}
         {route.page === "home" ? <Home /> : null}
         {route.page === "doc" ? <Editor id={route.id} key={route.id} /> : null}
-        {route.page === "history" ? <History /> : null}
+        {route.page === "history" ? <History theme={theme} /> : null}
         {route.page === "ai" ? (
           <Suspense fallback={null}>
             <AiPage />
