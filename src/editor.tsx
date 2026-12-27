@@ -8,11 +8,12 @@ import { joinWords } from "llm-connect";
 import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cutList, type Range, syncWords } from "./edl/index.ts";
 import { isUnsure } from "./engine/confidence.ts";
-import { revertCuts, withCorrection, without } from "./engine/corrections.ts";
+import { type Correction, correct, revertCuts, without } from "./engine/corrections.ts";
+import { Drafts, keepDraft } from "./drafts.tsx";
 import { ExportPanel } from "./export-panel.tsx";
-import { type Change, deletedElsewhere, getDoc, media, sameText, updateDoc, useDocs, useDocsReady } from "./engine/store.ts";
+import { type Change, deletedElsewhere, getDoc, media, updateDoc, useDocs, useDocsReady } from "./engine/store.ts";
 import { clock } from "./engine/time.ts";
-import type { Doc, Transcript, TranscriptPiece } from "./engine/types.ts";
+import type { Doc, TranscriptPiece } from "./engine/types.ts";
 import { languageLabel, useLang } from "./i18n.ts";
 import { Icon } from "./icons.tsx";
 import { Montage } from "./montage.tsx";
@@ -79,13 +80,13 @@ const inCut = (cuts: Range[], a: number, b: number) => cuts.some(([x, y]) => a >
  * browser's Back button). It goes to the text the field was opened on, whatever the page shows by then: a translation, or
  * a new transcription, may have come meanwhile.
  */
-function TextField({ text, label, onSave, onClose }: { text: string; label: string; onSave: (value: string) => void; onClose: () => void }) {
+function TextField({ text, label, onSave, onClose }: { text: string; label: string; onSave: (value: string, was: string) => void; onClose: () => void }) {
   const [opened] = useState({ text, onSave });
   const typed = useRef(text);
   const save = () => {
     const value = typed.current.trim();
     typed.current = opened.text;
-    if (value !== opened.text.trim()) opened.onSave(value);
+    if (value !== opened.text.trim()) opened.onSave(value, opened.text);
   };
   useEffect(() => save, []);
   return (
@@ -116,6 +117,9 @@ function TextField({ text, label, onSave, onClose }: { text: string; label: stri
   );
 }
 
+/** The media's own length wins over the audio's: a video may run past its sound. */
+const lasting = (d: Doc, seconds: number): Doc => (seconds > (d.transcript.duration ?? 0) ? { ...d, transcript: { ...d.transcript, duration: seconds } } : d);
+
 const TABS = ["montage", "ai", "export"] as const;
 type Tab = (typeof TABS)[number];
 
@@ -125,7 +129,12 @@ export function Editor({ id }: { id: string }) {
   const ready = useDocsReady();
   const held = docs.find((d) => d.id === id);
   const deleted = held ? undefined : deletedElsewhere(id);
-  const doc = held ?? deleted;
+  /** The length of the media, longer than what is stored: stored with the next change, as opening a file is none. */
+  const [measured, setMeasured] = useState(0);
+  const doc = useMemo(() => {
+    const d = held ?? deleted;
+    return d && lasting(d, measured);
+  }, [held, deleted, measured]);
   const [file, setFile] = useState<File | null>(() => media.get(id) ?? null);
   const [time, setTime] = useState(0);
   const [tab, setTab] = useState<Tab>("montage");
@@ -161,7 +170,7 @@ export function Editor({ id }: { id: string }) {
     setFile(f);
   };
   // On the store's latest copy, not this render's: several updates may land before the next render.
-  const update = useCallback((change: Change) => updateDoc(id, change), [id]);
+  const update = useCallback((change: Change) => updateDoc(id, (d) => lasting(change(d), measured)), [id, measured]);
 
   const transcript = doc?.transcript;
   const segments = transcript?.segments ?? NONE;
@@ -190,20 +199,17 @@ export function Editor({ id }: { id: string }) {
     setTime(clamped);
   }, [duration]);
 
-  // The media's own length wins over the audio's: a video may run past its sound,
-  // and "the last 3 seconds" counts from the real end.
-  const isDeleted = !!deleted;
+  // "The last 3 seconds" counts from the real end.
   useEffect(() => {
     const p = player.current;
-    // Deleted elsewhere: only a change made by hand brings it back.
-    if (!p || mismatch || isDeleted) return;
+    if (!p || mismatch) return;
     const onMeta = () => {
-      if (Number.isFinite(p.duration) && p.duration > duration + 0.05) update((d) => ({ ...d, transcript: { ...d.transcript, duration: p.duration } }));
+      if (Number.isFinite(p.duration) && p.duration > duration + 0.05) setMeasured(p.duration);
     };
     p.addEventListener("loadedmetadata", onMeta);
     if (p.readyState >= 1) onMeta();
     return () => p.removeEventListener("loadedmetadata", onMeta);
-  }, [url, mismatch, isDeleted, duration, update]);
+  }, [url, mismatch, duration]);
 
   // Follow playback: smooth while playing, skipping the cuts in preview.
   useEffect(() => {
@@ -275,16 +281,18 @@ export function Editor({ id }: { id: string }) {
   }, [duration, update]);
   const undo = history.current.length ? undoCut : null;
 
-  /** Segment `i` of the text `asked`, as corrected: its translation into `into`, or the original. */
-  const correct = useCallback(
-    (i: number, asked: Transcript, into: string, value: string) =>
-      update((d) => {
-        if (sameText(d, { transcript: asked })) return withCorrection(d, i, into, value);
-        // Transcribed again meanwhile, here or elsewhere: it goes with the text it was made on, if that is still kept.
-        const { previous } = d;
-        return previous && sameText(previous, { transcript: asked }) ? { ...d, previous: withCorrection(previous, i, into, value) } : d;
-      }),
-    [update],
+  const save = useCallback(
+    (c: Correction) => {
+      const attempt = (d: Doc | undefined): Doc | undefined => {
+        const done = d ? correct(d, c) : null;
+        if (done && "doc" in done) return done.doc;
+        keepDraft(id, { ...c, now: done?.now });
+        return undefined;
+      };
+      // Tried again on the stored copy, when another tab wrote that first.
+      if (attempt(getDoc(id))) update((d) => attempt(d) ?? d);
+    },
+    [id, update],
   );
 
   /** The selected words as a range, or null. */
@@ -371,7 +379,7 @@ export function Editor({ id }: { id: string }) {
               <TextField
                 text={text}
                 label={t(`Text of segment ${i + 1}`, `Texte du segment ${i + 1}`)}
-                onSave={(value) => correct(i, transcript!, translation ? view : "", value)}
+                onSave={(value, was) => save({ i, asked: transcript!, into: translation ? view : "", was, value })}
                 onClose={() => setEditing(null)}
               />
             ) : (
@@ -408,7 +416,7 @@ export function Editor({ id }: { id: string }) {
         </li>
       );
     });
-  }, [transcript, segments, rows, translation, q, cuts, chapters, editing, playingSeg, view, language, t, seek, setCuts, addCuts, correct]);
+  }, [transcript, segments, rows, translation, q, cuts, chapters, editing, playingSeg, view, language, t, seek, setCuts, addCuts, save]);
   const api: EditorApi | null = useMemo(
     () => (doc ? { doc, words, file, duration, seek, update, addCuts, setCuts, undo, preview, setPreview } : null),
     [doc, words, file, duration, seek, update, addCuts, setCuts, undo, preview],
@@ -420,6 +428,7 @@ export function Editor({ id }: { id: string }) {
     return (
       <div className="page narrow">
         <h1>{t("Transcript not found", "Transcription introuvable")}</h1>
+        <Drafts id={id} />
         <p>
           <a href="#/history">{t("See the history", "Voir l'historique")}</a>
         </p>
@@ -523,6 +532,7 @@ export function Editor({ id }: { id: string }) {
               </p>
             ) : null}
           </div>
+          <Drafts id={id} onSave={save} />
           {unsure.length ? (
             <p className="unsure-note note">
               <span className="warn">

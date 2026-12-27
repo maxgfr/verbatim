@@ -1,6 +1,6 @@
 # verbatim
 
-**Transcribe and edit video and audio on your own device.** Drop a file, get a transcript timed to the word, read it along the media, correct it, cut by time, by words or in plain language, and take away text, subtitles or the edited video. Nothing is uploaded, unless you ask your own AI provider to transcribe.
+**Transcribe and edit video and audio on your own device.** Drop a file, get a transcript timed to the word, read it along the media, correct it, cut by time, by words or in plain language, and take away text, subtitles or the edited video. The media is not uploaded, unless you ask your own AI provider to transcribe it; the text leaves only for the AI provider or the storage you set up yourself.
 
 → [verbatim.maxgfr.fr](https://verbatim.maxgfr.fr/) · works offline · English and French · CLI: `brew install maxgfr/tap/verbatim`
 
@@ -76,14 +76,14 @@ If you set up a storage of your own, your transcripts go there too, encrypted fi
 
 ## Your own storage (optional)
 
-"Keep a copy", at the foot of the History page, keeps your transcripts on a storage of your own (GitHub, GitLab, Codeberg, S3, WebDAV, or a folder of yours, synced by Google Drive or iCloud for example), with [localkeep](https://github.com/maxgfr/localkeep), and shares them between your devices. It is off until you set it up: nothing of it is loaded before that.
+"Keep a copy", at the foot of the History page, keeps your transcripts on a storage of your own (GitHub, GitLab, Codeberg, S3, WebDAV, or a folder of yours, synced by Google Drive or iCloud for example), with [localkeep](https://github.com/maxgfr/localkeep), and shares them between your devices. It is off until you set it up: nothing of it is loaded before you open its panel, and nothing is sent before you connect.
 
 - **Kept there:** each transcript with its corrections, cuts, summary, chapters, translations, and the text a new transcription replaced. **Not kept:** the media, your AI provider and its key, the speech models, and the choices of engine, language and theme.
 - A transcript changed on two devices keeps both changes. When both changed the same thing, the most recent shows and the other can be put back from the panel. A file transcribed again on one device while another corrects it keeps the new text; the corrections are in the one you can go back to.
-- A transcript deleted on one device goes from the others. One that is open then stays on screen and says so: change it, or press "Keep it", to store it again.
-- "Delete every transcript" also forgets the storage and its key on this device. The copy there stays; only the setup code opens it again.
+- A transcript deleted on one device goes from the others. One that is open then stays on screen and says so: change it, or press "Keep it", to store it again. What a sync, an import or a restore replaces or deletes stays in this browser as a safety copy, also once disconnected.
+- "Delete every transcript" also forgets the storage, its key and the safety copies on this device; it first tries to send your last changes, and says if it could not. The copy there stays; only the setup code opens it again.
 - The setup code connects another device, and is all it takes to read the copy: keep it like a password. For a folder, it holds the key alone: choose the folder there too.
-- The panel also saves a backup file, with a passphrase if you want one. Importing it adds what is missing here, or replaces what is here; what other devices added meanwhile stays.
+- The panel also saves a backup file, with a passphrase if you want one. Importing it adds what is missing here and takes what is more recent in it, or replaces everything here; what other devices added meanwhile stays. It says when it leaves out a transcript it cannot read, and a file this version cannot read whole is refused.
 
 ## Develop
 

@@ -3,7 +3,7 @@
 // as it is: the network calls are made by a page of localkeep's own, in a hidden frame that is
 // loaded once this is set up (localkeep.html, put in place by scripts/build.ts).
 
-import { type Adapter, createKeep, KeepError } from "localkeep";
+import { type Adapter, createKeep, type Keep, KeepError } from "localkeep";
 import { readStored, writeSynced } from "../engine/store.ts";
 import type { Doc } from "../engine/types.ts";
 import { idOf, isKnown, isReadable, keyOf, mergeDoc, same } from "./records.ts";
@@ -14,7 +14,11 @@ export { mountPanel } from "localkeep/panel";
 const unreadable = new Set<string>();
 /** On this device, but not in a form that can be read: neither sent, nor taken for deleted. */
 let damaged: ReadonlySet<string> = new Set();
-export const countDamaged = (): number => damaged.size;
+/** Told how many of them a storage, or a backup file, did not get. */
+let onLeftOut = (_count: number) => {};
+export const watchLeftOut = (fn: (count: number) => void) => void (onLeftOut = fn);
+/** A backup file is being made or imported: the user asked for all of it, where a sync passes over what it cannot read. */
+let isFile = false;
 const isLeftAlone = (key: string): boolean => unreadable.has(key) || damaged.has(key);
 
 export const adapter: Adapter = {
@@ -39,10 +43,12 @@ export const adapter: Adapter = {
       else broken.add(key);
     }
     damaged = broken;
+    onLeftOut(isFile || keep.state.target ? broken.size : 0);
     return records;
   },
 
   async apply({ put, remove, expected, signal, wrote }) {
+    if (isFile && [...put].some(([key, doc]) => !isReadable(key, doc))) throw new KeepError("version");
     const keys = [...put.keys(), ...remove];
     let isDatedAnew = false;
     const isWritten = await writeSynced(keys.map(idOf), (stored) => {
@@ -71,8 +77,20 @@ export const adapter: Adapter = {
 };
 
 // Nothing to do in `onApplied`: `writeSynced` tells every tab of what it wrote.
-export const keep = createKeep({ adapter, courier: new URL("./localkeep.html", document.baseURI) });
+export const keep: Keep = createKeep({ adapter, courier: new URL("./localkeep.html", document.baseURI) });
 // The storage may hold another version of them by the next sync.
 keep.subscribe(({ syncing }) => {
   if (!syncing) unreadable.clear();
 });
+const withFile =
+  <A extends unknown[], T>(work: (...args: A) => Promise<T>) =>
+  async (...args: A): Promise<T> => {
+    isFile = true;
+    try {
+      return await work(...args);
+    } finally {
+      isFile = false;
+    }
+  };
+keep.exportFile = withFile(keep.exportFile);
+keep.importFile = withFile(keep.importFile);

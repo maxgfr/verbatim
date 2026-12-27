@@ -19,16 +19,14 @@ export function SyncPanel({ theme }: { theme: "system" | "light" | "dark" }) {
     let live = true;
     let unmount = () => {};
     sync.load().then(
-      ({ countDamaged, keep, mountPanel }) => {
+      ({ watchLeftOut, keep, mountPanel }) => {
         if (!live || !parent.current) return;
         const remove = mountPanel(parent.current, keep, { heading: 3 });
-        const leave = keep.subscribe(({ syncing, target }) => {
-          if (!syncing) setLeftOut(target ? countDamaged() : 0);
-        });
+        watchLeftOut(setLeftOut);
         setPanel(parent.current.lastElementChild);
         unmount = () => {
           remove();
-          leave();
+          watchLeftOut(() => {});
         };
       },
       () => {

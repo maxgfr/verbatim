@@ -5,8 +5,8 @@ import { useLlmSettings } from "llm-connect/react";
 import { useEffect, useRef, useState } from "react";
 import { llm, loadLlm } from "./ai/byok.ts";
 import type { EditorApi } from "./editor.tsx";
-import { replaceTexts } from "./engine/corrections.ts";
-import { type Change, getDoc, ofSameText, sameText } from "./engine/store.ts";
+import { newLines, replaceTexts } from "./engine/corrections.ts";
+import { type Change, getDoc, ofSameText, sameText, updateLive } from "./engine/store.ts";
 import type { Doc } from "./engine/types.ts";
 import { languageLabel, useLang } from "./i18n.ts";
 
@@ -51,12 +51,17 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
   }
 
   /** Keep what the model made of `asked`, unless the file was transcribed again while it worked. */
-  function keep(asked: Doc, change: Change) {
+  function keep(asked: Doc, change: Change, made?: "summary" | "chapters") {
     const now = getDoc(asked.id);
     if (now && !sameText(now, asked)) {
       throw new Error(t("The file was transcribed again meanwhile, and this was made from the old text: it was not kept.", "Le fichier a été retranscrit entre-temps, et ceci venait de l'ancien texte : rien n'a été gardé."));
     }
-    api.update(ofSameText(asked, change));
+    if (now && made && JSON.stringify(now[made]) !== JSON.stringify(asked[made])) {
+      throw new Error(t("Another one came meanwhile, from another device or tab: it was left in place. Ask again to replace it.", "Un autre est arrivé entre-temps, d'un autre appareil ou onglet : il est resté en place. Redemandez pour le remplacer."));
+    }
+    if (!updateLive(asked.id, ofSameText(asked, change))) {
+      throw new Error(t("The transcript was deleted meanwhile: nothing was kept.", "La transcription a été supprimée entre-temps : rien n'a été gardé."));
+    }
   }
 
   const ai = () => import("./ai/byok.ts");
@@ -77,7 +82,7 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
           onClick={() =>
             void run("summary", async (signal) => {
               const summary = await (await ai()).summarize(api.doc, lang, signal);
-              keep(api.doc, (d) => ({ ...d, summary }));
+              keep(api.doc, (d) => ({ ...d, summary }), "summary");
             })
           }
         >
@@ -90,7 +95,7 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
           onClick={() =>
             void run("chapters", async (signal) => {
               const chapters = await (await ai()).chapters(api.doc, lang, signal);
-              keep(api.doc, (d) => ({ ...d, chapters }));
+              keep(api.doc, (d) => ({ ...d, chapters }), "chapters");
             })
           }
         >
@@ -140,7 +145,7 @@ export function AiPanel({ api, onShow }: { api: EditorApi; onShow: (lang: string
           onClick={() =>
             void run("translate", async (signal) => {
               const lines = await (await ai()).translate(api.doc, target, setProgress, signal);
-              keep(api.doc, (d) => ({ ...d, translations: { ...d.translations, [target]: lines } }));
+              keep(api.doc, (d) => ({ ...d, translations: { ...d.translations, [target]: newLines(api.doc.translations?.[target], d.translations?.[target], lines) } }));
               onShow(target);
             })
           }

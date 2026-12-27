@@ -55,6 +55,12 @@ describe("a transcript changed on two devices", () => {
     expect(both?.translations).toEqual({ fr: ["Premier.", "Deux.", "Troisième."], de: ["Eins.", "Zwei.", "Drei."] });
   });
 
+  test("keeps the first translations of both", () => {
+    const both = merged(at(20, { translations: { de: ["Eins.", "Zwei.", "Drei."] } }), at(30, { translations: { it: ["Uno.", "Due.", "Tre."] } }));
+    expect(both?.translations).toEqual({ de: ["Eins.", "Zwei.", "Drei."], it: ["Uno.", "Due.", "Tre."] });
+    expect(merged(at(20, { translations: { de: ["Eins.", "Zwei.", "Drei."] } }), at(30, { translations: { de: ["Ein.", "Zwei.", "Drei."] } }))).toBeUndefined();
+  });
+
   test("is left to the user when both changed the same thing, or when nobody knows from what", () => {
     expect(merged(at(20, fix(0, "First.")), at(30, fix(0, "Premier.")))).toBeUndefined();
     expect(merged(at(20, { summary: "A." }), at(30, { summary: "B." }))).toBeUndefined();
@@ -82,6 +88,19 @@ describe("a file transcribed again on one device", () => {
     expect(both).toMatchObject({ engine: "Canary", cuts: [[0, 2], [20, 28]], previous: { engine: "Parakeet", summary: "S." } });
     expect(both).not.toHaveProperty("summary");
     expect(texts(both?.previous)).toEqual(["First.", "Two.", "Three."]);
+  });
+
+  test("back to the text before, with what was corrected in it meanwhile", () => {
+    const from = at(10, { engine: "Canary", transcript: again, previous });
+    const back = at(30, { ...previous, previous: { engine: "Canary", transcript: again } }, from);
+    const correctedThere = at(20, { previous: { ...previous, ...fix(0, "First.") } }, from);
+    const both = merged(back, correctedThere, from);
+    expect(texts(both)).toEqual(["First.", "Two.", "Three."]);
+    expect(texts(both?.previous)).toEqual(["Eins, zwei.", "Drei."]);
+    // Corrected on both sides, or transcribed once more: neither correction is lost.
+    expect(merged({ ...back, ...fix(0, "Premier.") }, correctedThere, from)).toBeUndefined();
+    const more = at(30, { transcript: heard(["Un, deux, trois."], "fr"), previous: { engine: "Canary", transcript: again } }, from);
+    expect(merged(more, correctedThere, from)).toBeUndefined();
   });
 
   test("twice, the old text is gone: the corrections are set aside rather than lost", () => {

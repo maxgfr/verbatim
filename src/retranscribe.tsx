@@ -7,6 +7,7 @@ import { useRef, useState } from "react";
 import { textOf } from "./engine/corrections.ts";
 import { engineLabel, LANGUAGES, resolveEngine } from "./engine/engines.ts";
 import { type Stage, transcribeFile } from "./engine/run.ts";
+import { updateLive } from "./engine/store.ts";
 import { clock } from "./engine/time.ts";
 import type { Doc } from "./engine/types.ts";
 import { languageLabel, useLang } from "./i18n.ts";
@@ -28,13 +29,14 @@ export function Retranscribe({ doc, file, update }: { doc: Doc; file: File | nul
     abort.current = new AbortController();
     try {
       const fresh = await transcribeFile(file, engine, language, setStage, abort.current.signal);
-      update((d) => ({
+      const done = updateLive(doc.id, (d) => ({
         ...d,
         ...EMPTY,
         engine: fresh.engine,
         transcript: { ...fresh.transcript, duration: Math.max(fresh.transcript.duration ?? 0, d.transcript.duration ?? 0) },
         previous: textOf(d),
       }));
+      if (!done) setError(t("The transcript was deleted meanwhile: nothing was kept.", "La transcription a été supprimée entre-temps : rien n'a été gardé."));
     } catch (e) {
       if ((e as Error).message !== "cancelled") setError((e as Error).message);
     } finally {

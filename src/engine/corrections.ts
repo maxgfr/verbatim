@@ -1,5 +1,6 @@
 import { cutList, type Range } from "../edl/index.ts";
-import type { Doc, Segment } from "./types.ts";
+import { sameText } from "./store.ts";
+import type { Doc, Segment, Transcript } from "./types.ts";
 
 /** A segment as someone corrected it: how sure the model was no longer matters. */
 export function corrected(segment: Segment, text: string): Segment {
@@ -22,6 +23,32 @@ export function withCorrection<T extends Pick<Doc, "transcript" | "translations"
   if (shown) return { ...text, translations: { ...text.translations, [into]: segments.map((s, j) => (j === i ? value : (shown[j] ?? s.text))) } };
   return { ...text, transcript: { ...text.transcript, segments: segments.map((s, j) => (j === i ? corrected(s, value) : s)) } };
 }
+
+/** Segment `i` of the text `asked` (its translation into `into`, or the original), which read `was`, corrected. */
+export interface Correction {
+  i: number;
+  asked: Transcript;
+  into: string;
+  was: string;
+  value: string;
+}
+
+/**
+ * The document with a correction, in the text it was made on: that one may have been replaced since by a new
+ * transcription. `now` when the segment reads something else by now, null when its text is not there any more.
+ */
+export function correct(d: Doc, { i, asked, into, was, value }: Correction): { doc: Doc } | { now: string } | null {
+  const text = [d, d.previous].find((x) => x && sameText(x, { transcript: asked }));
+  const now = into ? text?.translations?.[into]?.[i] : text?.transcript.segments[i]?.text;
+  if (!text || now === undefined) return null;
+  if (now !== was && now !== value) return { now };
+  const done = withCorrection(text, i, into, value);
+  return { doc: text === d ? (done as Doc) : { ...d, previous: done } };
+}
+
+/** The lines a model made anew, but for those of `asked` that changed while it worked: they stay as they are `now`. */
+export const newLines = (asked: string[] | undefined, now: string[] | undefined, made: string[]): string[] =>
+  made.map((line, i) => (now?.[i] === undefined || now[i] === asked?.[i] ? line : now[i]));
 
 /** The document with each segment that still reads `from[i]` now reading `to[i]`: what was typed since stays. */
 export function replaceTexts(doc: Doc, from: string[], to: string[]): Doc {

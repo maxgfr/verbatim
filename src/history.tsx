@@ -15,6 +15,17 @@ export function History({ theme }: { theme: "system" | "light" | "dark" }) {
   const [gone, setGone] = useState<Deleted | null>(null);
   const remove = async (ids: string[]) => setGone(await deleteDocs(ids));
   const [asking, setAsking] = useState(false);
+  /** Whether the storage has the last changes: what is deleted here is only there then. */
+  const [sending, setSending] = useState<"on" | "done" | "failed">("on");
+  const ask = async () => {
+    setAsking(true);
+    setSending("on");
+    const isSent = await sync.load().then(
+      async ({ keep }) => (await keep.sync()).status === "done" && !keep.state.skipped.length,
+      () => false,
+    );
+    setSending(isSent ? "done" : "failed");
+  };
   const [refused, setRefused] = useState(false);
   const [forgotten, setForgotten] = useState(0);
   /** What the sync keeps here of the transcripts, and its keys, go first, whether it is on or not. */
@@ -86,6 +97,13 @@ export function History({ theme }: { theme: "system" | "light" | "dark" }) {
                   "Toutes les transcriptions partent de ce navigateur, ainsi que son lien avec votre stockage. La copie qui s'y trouve reste, et vos autres appareils gardent les leurs. Seul le code de configuration rouvre cette copie : copiez-le d'abord ci-dessous, si ce n'est pas fait.",
                 )}
               </p>
+              <p role="status" className={sending === "failed" ? "error-text" : "note"}>
+                {sending === "on"
+                  ? t("Sending your last changes there…", "Envoi de vos dernières modifications là-bas…")
+                  : sending === "done"
+                    ? t("The copy there has your last changes.", "La copie qui s'y trouve a vos dernières modifications.")
+                    : t("Your last changes could not all be sent: the copy there may not have them.", "Vos dernières modifications n'ont pas toutes pu être envoyées : la copie qui s'y trouve ne les a peut-être pas.")}
+              </p>
               <div className="row">
                 <button type="button" className="secondary" onClick={() => void removeAll()}>
                   {t("Delete them all here", "Tout supprimer ici")}
@@ -96,7 +114,7 @@ export function History({ theme }: { theme: "system" | "light" | "dark" }) {
               </div>
             </div>
           ) : (
-            <button type="button" className="link danger" onClick={() => (sync.isSetUp() ? setAsking(true) : void removeAll())}>
+            <button type="button" className="link danger" onClick={() => void (sync.isSetUp() ? ask() : removeAll())}>
               {t("Delete every transcript", "Supprimer toutes les transcriptions")}
             </button>
           )}

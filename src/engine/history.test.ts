@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { AudioSample } from "mediabunny";
 import { fillers, loadEdl, remap, syncWords } from "../edl/index.ts";
-import { replaceTexts, revertCuts } from "./corrections.ts";
+import { correct, newLines, replaceTexts, revertCuts } from "./corrections.ts";
 import { exportDoc } from "./export.ts";
 import { clip } from "./render.ts";
 import { mergeDocs } from "./store.ts";
@@ -49,6 +49,31 @@ describe("the history", () => {
     const d = doc("a", 1, ["un", "corrected by hand"]);
     expect(replaceTexts(d, ["un", "deux"], ["Un.", "Deux."]).transcript.segments.map((s) => s.text)).toEqual(["Un.", "corrected by hand"]);
   });
+});
+
+test("a translation made again leaves the lines changed while it ran", () => {
+  expect(newLines(["Un.", "Deux."], ["Un.", "Deuxième."], ["Premier.", "Second."])).toEqual(["Premier.", "Deuxième."]);
+  expect(newLines(undefined, undefined, ["Un.", "Deux."])).toEqual(["Un.", "Deux."]);
+  // Another device made one meanwhile.
+  expect(newLines(undefined, ["Un.", "Deux."], ["Premier.", "Second."])).toEqual(["Un.", "Deux."]);
+});
+
+test("a correction never replaces what changed since it was begun", () => {
+  const d = doc("a", 1, ["un", "deux"]);
+  const c = { i: 1, asked: d.transcript, into: "", was: "deux", value: "Deux." };
+  const read = (done: ReturnType<typeof correct>) => (done && "doc" in done ? done.doc.transcript.segments.map((s) => s.text) : done);
+  const with2 = (text: string, from = d) => ({ ...from, transcript: { ...from.transcript, segments: from.transcript.segments.map((s, i) => (i === 1 ? { ...s, text } : s)) } });
+  expect(read(correct(d, c))).toEqual(["un", "Deux."]);
+  expect(read(correct(with2("Deux."), c))).toEqual(["un", "Deux."]);
+  expect(correct(with2("second"), c)).toEqual({ now: "second" });
+  expect(correct({ ...d, translations: { fr: ["Un", "2"] } }, { ...c, into: "fr" })).toEqual({ now: "2" });
+  expect(correct(d, { ...c, into: "fr" })).toBeNull();
+  // Transcribed again: it goes with the text it was made on, while that is there.
+  const again = { ...d, transcript: { ...d.transcript, text: "other" } };
+  const { engine, transcript } = d;
+  const done = correct({ ...again, previous: { engine, transcript } }, c);
+  expect(done && "doc" in done && done.doc.previous?.transcript.segments[1]?.text).toBe("Deux.");
+  expect(correct(again, c)).toBeNull();
 });
 
 test("undoing a cut takes back that cut only, not those made since", () => {

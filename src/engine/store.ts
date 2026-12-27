@@ -223,6 +223,9 @@ export function updateDoc(id: string, change: Change): { before: Doc; after: Doc
   return { before, after };
 }
 
+/** What took a while to come, a model's answer say: it does not bring back a document deleted meanwhile. */
+export const updateLive = (id: string, change: Change) => (held(id) ? updateDoc(id, change) : null);
+
 /** True while a document of this session could not be stored. */
 export const useUnsaved = (): boolean => useSyncExternalStore(subscribe, () => unsaved);
 

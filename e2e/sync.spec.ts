@@ -94,6 +94,22 @@ async function openPanel(page: Page) {
   if (await open.isVisible()) await open.click();
   await expect(panel(page)).toBeVisible();
 }
+/** Reads a backup file made on `page`; the panel is open. */
+async function exportFile(page: Page): Promise<string> {
+  await openPanel(page);
+  if (!(await panel(page).getByRole("button", { name: "Export" }).first().isVisible())) await panel(page).getByText("Backup file").first().click();
+  const download = page.waitForEvent("download");
+  await panel(page).getByRole("button", { name: "Export" }).first().click();
+  return (await download).path();
+}
+async function replaceAll(page: Page, file: string) {
+  await openPanel(page);
+  if (!(await panel(page).getByLabel("Replace everything").isVisible())) await panel(page).getByText("Backup file").first().click();
+  await panel(page).locator("input[type=file]").setInputFiles(file);
+  await panel(page).getByLabel("Replace everything").check();
+  await panel(page).getByRole("button", { name: "Import the file" }).click();
+  await panel(page).getByRole("button", { name: "Replace everything" }).click();
+}
 async function sync(page: Page) {
   await openPanel(page);
   await syncNow(page);
@@ -282,6 +298,99 @@ test("the same segment corrected on both: the other version can be put back, and
   await phone.context().close();
 });
 
+test("a segment corrected elsewhere while it is being corrected here is not replaced unseen", async ({ page, browser }) => {
+  await openBefore(page);
+  const phone = await secondDevice(browser, await connect(page));
+  await openTalk(page);
+  await type(page, 1, "From here.");
+  await openTalk(phone);
+  await correct(phone, 1, "From the phone.");
+  await sync(phone);
+  const other = await page.context().newPage();
+  await other.goto("./");
+  await sync(other);
+  await field(page, 1).press("Enter");
+  const draft = page.getByRole("alert").filter({ hasText: "changed elsewhere" });
+  await expect(draft).toContainText("It now reads: “From the phone.”. You typed: “From here.”");
+  await expect(row(page, 0)).toContainText("From the phone.");
+  expect((await talkOf(page))?.transcript.segments[0]?.text).toBe("From the phone.");
+  await draft.getByRole("button", { name: "Use mine" }).click();
+  await expect(draft).toHaveCount(0);
+  await expect(row(page, 0)).toContainText("From here.");
+  await phone.context().close();
+});
+
+test("a draft survives the import that replaces its transcript, sync off", async ({ page }) => {
+  await openBefore(page);
+  await go(page, "#/history");
+  await page.getByRole("button", { name: "Delete talk.mp4" }).click();
+  const file = await exportFile(page);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await openTalk(page);
+  await type(page, 1, "Typed for a while.");
+  const other = await page.context().newPage();
+  await other.goto("./");
+  await replaceAll(other, file);
+  await expect(other.locator(".history li")).toHaveCount(1);
+  await expect(page.getByRole("heading", { name: "Transcript not found" })).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Typed for a while.");
+});
+
+test("opening the media is not an edit: its length waits for one", async ({ page }) => {
+  const short = { ...TALK, transcript: { ...TALK.transcript, duration: 11 } };
+  await store(page, [short]);
+  await openTalk(page);
+  await page.locator(".reattach input").setInputFiles(fixture("talk.mp4"));
+  await expect(page.locator(".deck-meta")).toContainText("/ 0:14");
+  await page.waitForTimeout(500);
+  expect(await stored(page)).toEqual([short]);
+  await correct(page, 1, "Bonsoir.");
+  await expect.poll(async () => (await talkOf(page))?.transcript).toMatchObject({ duration: 14 });
+});
+
+test("an answer of the AI replaces no line corrected meanwhile, and brings nothing back", async ({ page }) => {
+  let release = () => {};
+  let asked = 0;
+  let text = "";
+  await page.context().route("https://api.anthropic.com/**", async (route) => {
+    asked++;
+    await new Promise<void>((resolve) => (release = resolve));
+    await route.fulfill({ json: { id: "msg_test", type: "message", role: "assistant", model: "claude-sonnet-5-5", content: [{ type: "text", text }], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
+  });
+  const lines = (word: string) => TALK.transcript.segments.map((_, i) => `${word} ${i}`);
+  await store(page, [MEMO, { ...TALK, translations: { en: lines("Old") } }]);
+  await connect(page);
+  await go(page, "#/ai");
+  await page.locator(".fields select").first().selectOption({ label: "Anthropic" });
+  await page.locator("input[type=password]").fill("test-key-not-real");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toContainText("Saved.");
+  await openTalk(page);
+  await page.getByRole("tab", { name: "AI" }).click();
+  await page.getByLabel("Translate into").selectOption("en");
+  text = JSON.stringify(lines("New"));
+  await page.getByRole("button", { name: "Translate", exact: true }).click();
+  await expect.poll(() => asked).toBe(1);
+  const other = await page.context().newPage();
+  await other.goto("./");
+  await openTalk(other);
+  await other.locator("select").filter({ hasText: "Original" }).selectOption("en");
+  await correct(other, 2, "By hand");
+  release();
+  await expect(row(page, 0)).toContainText("New 0");
+  await expect(row(page, 1)).toContainText("By hand");
+
+  text = "A summary.";
+  await page.getByRole("button", { name: "Summarize" }).click();
+  await expect.poll(() => asked).toBe(2);
+  await go(other, "#/history");
+  await other.getByRole("button", { name: "Delete talk.mp4" }).click();
+  await expect(page.getByText("This transcript was deleted on another device")).toBeVisible();
+  release();
+  await expect(page.locator(".ai-panel [role=status]")).toContainText("was deleted meanwhile");
+  expect(await talkOf(page)).toBeUndefined();
+});
+
 test("a transcript deleted elsewhere while it is on screen says so, and only a change brings it back", async ({ page, browser }) => {
   await openBefore(page);
   const phone = await secondDevice(browser, await connect(page));
@@ -384,6 +493,10 @@ test("what cannot be read is counted and left alone, here and on the other devic
   });
   expect(await stored(phone)).toHaveLength(3);
   await expect(phone.getByText("could not be read")).toHaveCount(0);
+  // Nor imported, and nothing here goes for it.
+  await replaceAll(page, await exportFile(phone));
+  await expect(panel(page).getByRole("alert")).toContainText("newer version");
+  expect(await stored(page)).toEqual(BEFORE.docs);
   for (const text of ["First.", "Second."]) {
     await openTalk(page);
     await correct(page, 1, text);
@@ -412,6 +525,16 @@ test("what cannot be read is counted and left alone, here and on the other devic
   expect(await stored(phone)).toHaveLength(3);
   expect((await stored(phone)).find((d) => d.id === MEMO.id)).toEqual(MEMO);
   expect((await stored(page)).find((d) => d.id === MEMO.id)).toMatchObject({ size: "damaged" });
+  // A backup file says it too, without a storage.
+  await panel(page).getByRole("button", { name: "Disconnect" }).first().click();
+  const sure = panel(page).getByRole("button", { name: "Disconnect" });
+  if (await sure.first().isVisible()) await sure.first().click();
+  await expect(panel(page).getByText(/^Off\./)).toBeVisible();
+  await page.reload();
+  await openPanel(page);
+  await expect(page.getByText("could not be read")).toHaveCount(0);
+  await exportFile(page);
+  await expect(page.getByText("1 transcript of this device could not be read")).toBeVisible();
   await phone.context().close();
 });
 
@@ -466,12 +589,20 @@ test("a backup file imported here brings back a deleted transcript, and leaves a
 test("deleting everything here says what stays, and leaves nothing of the sync", async ({ page }) => {
   await openBefore(page);
   const code = await connect(page);
+  await openTalk(page);
+  await correct(page, 1, "Bonsoir.");
+  await go(page, "#/history");
   const everything = page.getByRole("button", { name: "Delete every transcript" });
   await everything.click();
   await expect(page.getByText("The copy there stays, and your other devices keep theirs.")).toBeVisible();
+  await expect(page.getByText("The copy there has your last changes.")).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.locator(".history li")).toHaveCount(2);
+  await page.context().route("https://api.github.com/**", (route) => route.abort());
   await everything.click();
+  await expect(page.getByText("Your last changes could not all be sent")).toBeVisible();
+  await page.context().unroute("https://api.github.com/**");
+  await serveGithub(page.context(), github);
   await page.getByRole("button", { name: "Delete them all here" }).click();
   await expect(page.getByText("2 transcripts deleted.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Set up your storage" })).toBeVisible();
@@ -484,6 +615,7 @@ test("deleting everything here says what stays, and leaves nothing of the sync",
   await enterSetupCode(page, code);
   await expectConnected(page);
   await expect(page.locator(".history li")).toHaveCount(2);
+  expect((await talkOf(page))?.transcript.segments[0]?.text).toBe("Bonsoir.");
 });
 
 test("the panel follows the language and the theme of the page", async ({ page }) => {

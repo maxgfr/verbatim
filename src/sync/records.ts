@@ -74,7 +74,7 @@ function fields<T extends object>(base: T, mine: T, theirs: T, how: Partial<Reco
   const out: Partial<T> = {};
   for (const k of new Set([...Object.keys(mine), ...Object.keys(theirs)]) as Set<keyof T & string>) {
     const [b, m, t] = [base[k], mine[k], theirs[k]];
-    const own = b !== undefined && m !== undefined && t !== undefined ? how[k] : undefined;
+    const own = m !== undefined && t !== undefined ? how[k] : undefined;
     const value = own ? own(b, m, t) : either(b, m, t);
     // Never `undefined`: what the disk gives back would then differ from it.
     if (value !== undefined) out[k] = value as T[typeof k];
@@ -83,7 +83,7 @@ function fields<T extends object>(base: T, mine: T, theirs: T, how: Partial<Reco
 }
 
 type Heard = ReturnType<typeof textOf>;
-const mergeLines: How = (b: Record<string, string[]>, m: Record<string, string[]>, t: Record<string, string[]>) =>
+const mergeLines: How = (b: Record<string, string[]> = {}, m: Record<string, string[]>, t: Record<string, string[]>) =>
   fields(b, m, t, Object.fromEntries(Object.keys(b).map((lang) => [lang, lines])));
 /** The corrections of one transcription, and what was made from it. */
 const mergeText = (base: Heard, mine: Heard, theirs: Heard): Heard =>
@@ -129,9 +129,15 @@ function both(base: Doc, mine: Doc, theirs: Doc): Omit<Doc, "updatedAt"> {
   }
   // Transcribed again on one side: what the other one corrected meanwhile goes with the text that this replaced.
   const [next, other] = isAnother(mine) ? [mine, theirs] : [theirs, mine];
-  if (same(textOf(other), textOf(base))) return done(textOf(next), next.previous);
+  let text = textOf(next);
+  if (!same(other.previous, base.previous)) {
+    // Corrected there in the text before, which is the one that was gone back to.
+    if (!base.previous || !other.previous || !sameText(base.previous, next) || !sameText(base.previous, other.previous)) throw new Conflict();
+    text = mergeText(base.previous, text, other.previous);
+  }
+  if (same(textOf(other), textOf(base))) return done(text, next.previous);
   if (!next.previous || !sameText(next.previous, base)) throw new Conflict();
-  return done(textOf(next), mergeText(textOf(base), textOf(other), next.previous));
+  return done(text, mergeText(textOf(base), textOf(other), next.previous));
 }
 
 /**
